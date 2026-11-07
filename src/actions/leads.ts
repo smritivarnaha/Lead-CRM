@@ -2,6 +2,7 @@
 
 import prisma from "@/lib/prisma";
 import { getAuthenticatedUser } from "@/lib/auth";
+import { isExistingLeadSpam } from "@/lib/spamProtection";
 import { revalidateTag, unstable_cache } from "next/cache";
 import { cache } from "react";
 
@@ -163,6 +164,55 @@ export async function bulkDeleteLeads(leadIds: string[]) {
   } catch (error) {
     console.error("Error bulk deleting leads:", error);
     return { success: false, error: "Failed to bulk delete leads" };
+  }
+}
+
+export async function purgeSpamLeads(targetWebsiteId?: string | null) {
+  try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized" };
+
+    const scopedWebsiteId =
+      user.role === "CLIENT" && user.websiteId
+        ? user.websiteId
+        : targetWebsiteId && targetWebsiteId !== "all"
+        ? targetWebsiteId
+        : null;
+
+    const candidates = await prisma.lead.findMany({
+      where: scopedWebsiteId ? { websiteId: scopedWebsiteId } : {},
+      orderBy: { createdAt: "desc" },
+      take: 2500,
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        email: true,
+        city: true,
+        state: true,
+        message: true,
+        rawFields: true,
+      },
+    });
+
+    const spamIds = candidates.filter((lead) => isExistingLeadSpam(lead)).map((lead) => lead.id);
+
+    if (spamIds.length === 0) {
+      return { success: true, count: 0, deletedIds: [] as string[] };
+    }
+
+    const result = await prisma.lead.deleteMany({
+      where: {
+        id: { in: spamIds },
+        ...(scopedWebsiteId ? { websiteId: scopedWebsiteId } : {}),
+      },
+    });
+
+    invalidateLeadCaches();
+    return { success: true, count: result.count, deletedIds: spamIds };
+  } catch (error) {
+    console.error("Error purging spam leads:", error);
+    return { success: false, error: "Failed to purge spam leads" };
   }
 }
 

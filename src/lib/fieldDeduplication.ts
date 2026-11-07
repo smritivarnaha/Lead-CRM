@@ -479,8 +479,16 @@ export function extractCanonicalLeadData(flatBody: Record<string, string>) {
   for (const [k, v] of entries) {
     if (!firstName && isFirstNameKey(k)) firstName = v.trim();
     if (!lastName && isLastNameKey(k)) lastName = v.trim();
-    if (!explicitFullName && isPrimaryPersonNameKey(k) && !isValidPhoneValue(v) && !v.includes("@")) {
-      explicitFullName = v.trim();
+    const trimmedVal = v.trim();
+    if (
+      !explicitFullName &&
+      isPrimaryPersonNameKey(k) &&
+      trimmedVal.length <= 85 &&
+      !isValidPhoneValue(trimmedVal) &&
+      !trimmedVal.includes("@") &&
+      !/<[^>]+>|https?:\/\//i.test(trimmedVal)
+    ) {
+      explicitFullName = trimmedVal;
     }
   }
 
@@ -690,7 +698,7 @@ export function getDeduplicatedFields(
       }
       return;
     }
-    if (!emailField && (isEmailFieldKey(cleanK) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(strVal))) {
+    if (!emailField && ((isEmailFieldKey(cleanK) && strVal.includes("@")) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(strVal))) {
       const label = lowerNoSep.includes("patient") ? "Patient Email" : "Email Address";
       emailField = { key: cleanK, label, value: strVal, category: "email" };
       return;

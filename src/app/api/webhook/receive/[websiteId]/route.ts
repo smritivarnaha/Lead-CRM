@@ -9,6 +9,12 @@ import {
   extractCanonicalLeadData,
   getDeduplicatedFields,
 } from "@/lib/fieldDeduplication";
+import {
+  analyzeLeadForSpam,
+  escapeHtml,
+  sanitizePlainHeader,
+  sanitizeHttpUrl,
+} from "@/lib/spamProtection";
 
 export const dynamic = "force-dynamic";
 
@@ -35,10 +41,11 @@ export async function GET() {
   );
 }
 
-// In-memory sliding window rate limiter (prevents server crashes and flood attacks)
+// In-memory sliding window rate limiter (first line of defense against burst floods)
 const ipRateLimitMap = new Map<string, { count: number; resetAt: number }>();
 
-function isIpRateLimited(ip: string, maxRequests = 40, windowMs = 60000): boolean {
+function isIpRateLimited(ip: string, maxRequests = 10, windowMs = 60000): boolean {
+  if (!ip || ip === "unknown") return false;
   const now = Date.now();
   const record = ipRateLimitMap.get(ip);
 
@@ -49,6 +56,46 @@ function isIpRateLimited(ip: string, maxRequests = 40, windowMs = 60000): boolea
 
   record.count += 1;
   return record.count > maxRequests;
+}
+
+function getSafeRedirectUrl(
+  request: Request,
+  body: Record<string, any>,
+  contentType: string
+): string | null {
+  const explicitRedirect = body._redirect || body.redirect_url;
+  if (typeof explicitRedirect === "string" && /^https?:\/\//i.test(explicitRedirect.trim())) {
+    return explicitRedirect.trim();
+  }
+
+  if (
+    contentType.includes("application/x-www-form-urlencoded") ||
+    contentType.includes("multipart/form-data")
+  ) {
+    const referer = request.headers.get("referer");
+    if (referer && /^https?:\/\//i.test(referer.trim())) {
+      const cleanRef = referer.trim();
+      const separator = cleanRef.includes("?") ? "&" : "?";
+      return `${cleanRef}${separator}lead_success=true`;
+    }
+  }
+
+  return null;
+}
+
+function buildSilentDropResponse(
+  request: Request,
+  body: Record<string, any>,
+  contentType: string
+) {
+  const redirectUrl = getSafeRedirectUrl(request, body, contentType);
+  if (redirectUrl) {
+    return NextResponse.redirect(redirectUrl, 302);
+  }
+  return NextResponse.json(
+    { success: true, message: "Lead captured successfully" },
+    { status: 200, headers: corsHeaders }
+  );
 }
 
 export async function POST(
@@ -66,12 +113,12 @@ export async function POST(
       );
     }
 
-    // 0. Rate Limiting Guard (protects from webhook flooding / server crash)
+    // 0. In-Memory Burst Rate Limiting Guard
     const clientIp =
       request.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
       request.headers.get("x-real-ip") ||
       "unknown";
-    if (isIpRateLimited(clientIp, 40, 60000)) {
+    if (isIpRateLimited(clientIp, 10, 60000)) {
       console.warn(`[WEBHOOK RATE-LIMITED] IP ${clientIp} exceeded rate threshold.`);
       return NextResponse.json(
         { success: false, error: "Too many requests. Please wait a moment." },
@@ -142,14 +189,16 @@ export async function POST(
     // Flatten nested structures (Elementor native webhooks, form_fields[...], nested JSON wrappers)
     const body = flattenWebhookPayload(rawBody);
 
-    // --- Bot Spam Prevention (Honeypot) ---
-    // If a hidden field named '_honeypot' is filled out, it's a bot. Silently drop the lead but return success.
-    if (body._honeypot && body._honeypot.trim() !== "") {
-      console.log(`[WEBHOOK] Bot detected via honeypot for website: ${websiteId}. Dropping lead.`);
-      return NextResponse.json(
-        { success: true, message: "Lead captured successfully" },
-        { status: 200, headers: corsHeaders }
+    // ── Smart Canonical Field Extraction ────────────────────────────────
+    const canonical = extractCanonicalLeadData(body);
+
+    // ── Multi-Layer Lead Firewall (Honeypot + HTML/Link Injection + Bot Heuristics) ──
+    const spamCheck = analyzeLeadForSpam(body, canonical);
+    if (spamCheck.isSpam) {
+      console.warn(
+        `[WEBHOOK SPAM BLOCKED] Website: ${websiteId} | IP: ${clientIp} | Score: ${spamCheck.score} | Reason: ${spamCheck.reason}`
       );
+      return buildSilentDropResponse(request, body, contentType);
     }
 
     // --- Automatic Website Detection by Domain ---
@@ -204,6 +253,28 @@ export async function POST(
       }
     }
 
+    const fullName = sanitizePlainHeader(canonical.fullName || "Unknown", 80) || "Unknown";
+    const email = canonical.email;
+    const phone = canonical.phone;
+    const city = canonical.city ? sanitizePlainHeader(canonical.city, 80) : null;
+    const state = canonical.state ? sanitizePlainHeader(canonical.state, 80) : null;
+    const message = canonical.message;
+
+    // Compute deduplicated fields early so we can also drop completely empty bot pings
+    const { allDeduplicatedFields } = getDeduplicatedFields(body, {
+      fullName,
+      phone,
+      email,
+      message,
+      city,
+      state,
+    });
+
+    if (fullName === "Unknown" && !phone && !email && !message && allDeduplicatedFields.length === 0) {
+      console.warn(`[WEBHOOK EMPTY PAYLOAD DROPPED] Website: ${websiteId} | IP: ${clientIp}`);
+      return buildSilentDropResponse(request, body, contentType);
+    }
+
     console.log(`[WEBHOOK RECEIVED] Website: ${websiteId}`, body);
 
     // Self-healing: ensure workspace exists (uses fixed seed ID)
@@ -238,24 +309,57 @@ export async function POST(
       return trimmed.length > 0 ? trimmed : null;
     };
 
-    // ── Smart Canonical Field Extraction ────────────────────────────────
-    const canonical = extractCanonicalLeadData(body);
-    const fullName = canonical.fullName || "Unknown";
-    const email = canonical.email;
-    const phone = canonical.phone;
-    const city = canonical.city;
-    const state = canonical.state;
-    const message = canonical.message;
+    const userAgent = request.headers.get("user-agent") || "";
+    const isServerRelayIntegration =
+      userAgent.includes("Google-Apps-Script") ||
+      userAgent.includes("WordPress") ||
+      userAgent.includes("Zapier") ||
+      userAgent.includes("Make") ||
+      userAgent.includes("Integromat") ||
+      Boolean(body["_wpcf7"]);
 
-    // --- Flood & Duplicate Submission Debouncing ---
-    // Prevents impatient users double-clicking, network retry storms, or spam bots
-    // from inserting duplicate leads, wasting Fast2SMS credits, or spamming emails.
+    const ipAddress = cleanStr(
+      body.ipAddress ||
+        body.ip_address ||
+        request.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
+        request.headers.get("x-real-ip")
+    );
+
+    // --- DB-Backed IP Flood Guard (Serverless-Safe Across Vercel Instances) ---
+    // Protects direct HTML / JS form endpoints from multi-request bursts per IP.
+    if (
+      !isServerRelayIntegration &&
+      ipAddress &&
+      ipAddress !== "unknown" &&
+      ipAddress !== "127.0.0.1" &&
+      ipAddress !== "::1"
+    ) {
+      const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+      const recentIpLeadCount = await prisma.lead.count({
+        where: {
+          websiteId,
+          ipAddress,
+          createdAt: { gte: tenMinutesAgo },
+        },
+      });
+
+      if (recentIpLeadCount >= 4) {
+        console.warn(
+          `[WEBHOOK IP FLOOD BLOCKED] IP ${ipAddress} submitted ${recentIpLeadCount} leads in 10m for ${websiteId}. Dropping.`
+        );
+        return buildSilentDropResponse(request, body, contentType);
+      }
+    }
+
+    // --- Duplicate Submission Debouncing (10-Minute Window) ---
+    // Prevents impatient double-clicks, page reloads, or retry bots from creating duplicate leads
+    // or wasting Fast2SMS / Resend credits.
     if (phone || email) {
-      const ninetySecondsAgo = new Date(Date.now() - 90 * 1000);
+      const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
       const duplicateLead = await prisma.lead.findFirst({
         where: {
           websiteId,
-          createdAt: { gte: ninetySecondsAgo },
+          createdAt: { gte: tenMinutesAgo },
           OR: [
             phone ? { phone } : undefined,
             email ? { email } : undefined,
@@ -266,10 +370,10 @@ export async function POST(
 
       if (duplicateLead) {
         console.log(
-          `[WEBHOOK DEDUPLICATED] Ignored duplicate submission for website ${websiteId} (${phone || email}) within 90s.`
+          `[WEBHOOK DEDUPLICATED] Ignored duplicate submission for website ${websiteId} (${phone || email}) within 10m.`
         );
 
-        const redirectUrl = body._redirect || body.redirect_url;
+        const redirectUrl = getSafeRedirectUrl(request, body, contentType);
         if (redirectUrl) {
           return NextResponse.redirect(redirectUrl, 302);
         }
@@ -287,7 +391,6 @@ export async function POST(
     }
 
     // Advanced Source Detection
-    const userAgent = request.headers.get("user-agent") || "";
     let detectedSource = "";
 
     if (
@@ -314,12 +417,6 @@ export async function POST(
     const utmContent = cleanStr(body.utm_content || body.utmContent);
     const utmTerm = cleanStr(body.utm_term || body.utmTerm);
 
-    const ipAddress = cleanStr(
-      body.ipAddress ||
-        body.ip_address ||
-        request.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
-        request.headers.get("x-real-ip")
-    );
     const pageUrl = cleanStr(body.pageUrl || body.page_url || request.headers.get("referer"));
     const pageTitle = cleanStr(body.pageTitle || body.page_title);
 
@@ -389,16 +486,6 @@ export async function POST(
       where: { id: WORKSPACE_ID },
     });
 
-    // Compute deduplicated fields once for both SMS and Email alerts
-    const { allDeduplicatedFields } = getDeduplicatedFields(body, {
-      fullName,
-      phone,
-      email,
-      message,
-      city,
-      state,
-    });
-
     // Handle SMS Admin Alerts via Fast2SMS
     const targetPhone = existingSite.adminPhone || workspace?.adminPhone;
     const smsPromise = (async () => {
@@ -450,7 +537,7 @@ export async function POST(
       }
     })();
 
-    // Handle Email Admin Alerts
+    // Handle Email Admin Alerts (All user inputs strictly HTML-escaped)
     let emailAlertSent = false;
     const targetEmail = existingSite.adminEmail || workspace?.adminEmail;
     const emailPromise = (async () => {
@@ -462,7 +549,7 @@ export async function POST(
       ) {
         try {
           const fromStr = workspace.fromEmailName
-            ? `${workspace.fromEmailName} <${workspace.fromEmailAddress || "onboarding@resend.dev"}>`
+            ? `${sanitizePlainHeader(workspace.fromEmailName, 80)} <${workspace.fromEmailAddress || "onboarding@resend.dev"}>`
             : workspace.fromEmailAddress || "onboarding@resend.dev";
 
           const siteName = existingSite.name || "Website";
@@ -510,15 +597,19 @@ export async function POST(
             messageBody = workspace.emailAlertTemplate;
           }
 
+          const safeIpHtml = escapeHtml(ipAddress || "Unknown");
+          const safePageUrlHref = sanitizeHttpUrl(pageUrl, "#");
+          const safePageUrlText = escapeHtml(pageUrl || "Direct (Hidden)");
+
           const systemFieldsHtml = `
   <div style="margin-top: 16px; padding-top: 12px; border-top: 1px dashed rgba(229, 231, 235, 0.8);">
     <div style="margin-bottom: 6px;">
       <span style="font-size: 11px; text-transform: uppercase; color: #9ca3af; font-weight: 700; letter-spacing: 0.05em;">IP Address:</span> 
-      <span style="font-size: 12px; color: #6b7280; font-family: monospace;">${ipAddress || "Unknown"}</span>
+      <span style="font-size: 12px; color: #6b7280; font-family: monospace;">${safeIpHtml}</span>
     </div>
     <div>
       <span style="font-size: 11px; text-transform: uppercase; color: #9ca3af; font-weight: 700; letter-spacing: 0.05em;">Source URL:</span> 
-      <a href="${pageUrl || "#"}" style="font-size: 12px; color: #6366f1; word-break: break-all; text-decoration: none;">${pageUrl || "Direct (Hidden)"}</a>
+      <a href="${safePageUrlHref}" style="font-size: 12px; color: #6366f1; word-break: break-all; text-decoration: none;">${safePageUrlText}</a>
     </div>
   </div>`;
 
@@ -528,8 +619,8 @@ export async function POST(
     .map(
       (f) => `
     <div style="margin-bottom: 14px; border-bottom: 1px solid rgba(229, 231, 235, 0.5); padding-bottom: 8px;">
-      <div style="font-size: 11.5px; text-transform: uppercase; color: #6366f1; font-weight: 700; letter-spacing: 0.05em; margin-bottom: 4px;">${f.label}</div>
-      <div style="font-size: 15px; font-weight: 500; margin: 0; word-break: break-word; color: #1f2937;">${f.value}</div>
+      <div style="font-size: 11.5px; text-transform: uppercase; color: #6366f1; font-weight: 700; letter-spacing: 0.05em; margin-bottom: 4px;">${escapeHtml(f.label)}</div>
+      <div style="font-size: 15px; font-weight: 500; margin: 0; word-break: break-word; color: #1f2937;">${escapeHtml(f.value)}</div>
     </div>
   `
     )
@@ -551,7 +642,7 @@ export async function POST(
     🌐 Verified Website Lead Source
   </div>
   <div style="font-size: 13.5px; color: #166534; line-height: 1.5; font-weight: 500;">
-    ${noticeText}
+    ${escapeHtml(noticeText)}
   </div>
 </div>`;
 
@@ -567,19 +658,22 @@ export async function POST(
             .replace(/{{url}}/g, pageUrl || "N/A")
             .replace(/{{ip}}/g, ipAddress || "Unknown");
 
-          const rawHtmlBody = textBody.replace(/\n/g, "<br />");
+          // Escape HTML across the entire text body while preserving the {{all_fields}} placement token
+          const ALL_FIELDS_TOKEN = "___RANKVED_ALL_FIELDS_BLOCK___";
+          const tokenizedText = textBody.replace(/{{all_fields}}/g, ALL_FIELDS_TOKEN);
+          const safeHtmlBody = escapeHtml(tokenizedText).replace(/\n/g, "<br />");
 
           const ctaButtonHtml = `
 <div style="text-align: center; margin-top: 24px; margin-bottom: 20px;">
-  <a href="${ctaUrl}" style="background: #1A1523; color: #ffffff; padding: 12px 28px; border-radius: 8px; font-weight: 700; font-size: 13.5px; text-decoration: none; display: inline-block;">
-    ${ctaLabel} ↗
+  <a href="${sanitizeHttpUrl(ctaUrl, "https://crm.rankved.com")}" style="background: #1A1523; color: #ffffff; padding: 12px 28px; border-radius: 8px; font-weight: 700; font-size: 13.5px; text-decoration: none; display: inline-block;">
+    ${escapeHtml(ctaLabel)} ↗
   </a>
 </div>`;
 
-          let finalContentHtml = `${rankvedHeaderHtml}${websiteNoticeHtml}<div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 14px 16px; border-radius: 8px; margin-bottom: 16px; color: #1e293b; font-size: 14px; line-height: 1.6;">${rawHtmlBody}</div>`;
+          let finalContentHtml = `${rankvedHeaderHtml}${websiteNoticeHtml}<div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 14px 16px; border-radius: 8px; margin-bottom: 16px; color: #1e293b; font-size: 14px; line-height: 1.6;">${safeHtmlBody}</div>`;
 
-          if (rawHtmlBody.includes("{{all_fields}}")) {
-            finalContentHtml = finalContentHtml.replace(/{{all_fields}}/g, allFieldsHtml);
+          if (safeHtmlBody.includes(ALL_FIELDS_TOKEN)) {
+            finalContentHtml = finalContentHtml.replace(new RegExp(ALL_FIELDS_TOKEN, "g"), allFieldsHtml);
           } else if (allDeduplicatedFields.length > 0) {
             finalContentHtml += allFieldsHtml;
           }
@@ -588,17 +682,20 @@ export async function POST(
 
           const finalHtmlBody = generateEmailHtml(
             ((workspace as any)?.emailDesignTheme as EmailTheme) || "modern_minimal",
-            `New Lead: ${fullName}`,
+            `New Lead: ${escapeHtml(fullName)}`,
             finalContentHtml
           );
 
-          const emailSubject = subjectTemplate
-            .replace(/{{name}}/g, fullName)
-            .replace(/{{company}}/g, siteName)
-            .replace(/{{website}}/g, siteName)
-            .replace(/{{domain}}/g, siteDomain)
-            .replace(/{{phone}}/g, phone || "N/A")
-            .replace(/{{source}}/g, source || "Website");
+          const emailSubject = sanitizePlainHeader(
+            subjectTemplate
+              .replace(/{{name}}/g, fullName)
+              .replace(/{{company}}/g, siteName)
+              .replace(/{{website}}/g, siteName)
+              .replace(/{{domain}}/g, siteDomain)
+              .replace(/{{phone}}/g, phone || "N/A")
+              .replace(/{{source}}/g, source || "Website"),
+            160
+          );
 
           const emailRes = await fetch("https://api.resend.com/emails", {
             method: "POST",
@@ -661,13 +758,19 @@ export async function POST(
 
       try {
         const baseUrl = new URL(request.url).origin;
-        const pushTitle = workspace?.pushTitleTemplate
-          ? workspace.pushTitleTemplate.replace(/{{name}}/g, fullName)
-          : `🔔 New Lead — ${siteName}`;
+        const pushTitle = sanitizePlainHeader(
+          workspace?.pushTitleTemplate
+            ? workspace.pushTitleTemplate.replace(/{{name}}/g, fullName)
+            : `🔔 New Lead — ${siteName}`,
+          100
+        );
 
-        const pushBody = workspace?.pushBodyTemplate
-          ? workspace.pushBodyTemplate.replace(/{{name}}/g, fullName)
-          : contactLine || "A new lead just arrived.";
+        const pushBody = sanitizePlainHeader(
+          workspace?.pushBodyTemplate
+            ? workspace.pushBodyTemplate.replace(/{{name}}/g, fullName)
+            : contactLine || "A new lead just arrived.",
+          180
+        );
 
         const clientBadgeUrl = existingSite.logoUrl || workspace?.pushBadgeUrl;
 
@@ -733,33 +836,51 @@ export async function POST(
     const autoResponderPromise = processEmailAutomations(newLead, "NEW_LEAD");
 
     // Handle Customer / Patient Confirmation Email (Auto-Responder)
+    // Hardened: skips suspicious scores AND strictly HTML-escapes every interpolated field
+    // so bots can NEVER hijack this auto-responder as a spam/phishing relay.
     const customerAutoReplyPromise = (async () => {
-      if (email && existingSite.customerAutoReplyEnabled && workspace?.emailApiKey) {
+      if (
+        email &&
+        existingSite.customerAutoReplyEnabled &&
+        workspace?.emailApiKey &&
+        spamCheck.score < 25
+      ) {
         try {
           const siteName = existingSite.name || "Our Team";
-          const fromStr = `${siteName} <${workspace.fromEmailAddress || "alerts@rankved.com"}>`;
+          const safeSiteNameHtml = escapeHtml(siteName);
+          const safeCustomerNamePlain =
+            fullName !== "Unknown" ? sanitizePlainHeader(fullName, 60) : "Valued Customer";
+          const safeCustomerNameHtml = escapeHtml(safeCustomerNamePlain);
+
+          const fromStr = `${sanitizePlainHeader(siteName, 80)} <${
+            workspace.fromEmailAddress || "alerts@rankved.com"
+          }>`;
 
           const rawSubject =
             existingSite.customerEmailSubject ||
             `Thank you for contacting ${siteName} — We received your details!`;
-          const subject = rawSubject
-            .replace(/{{name}}/g, fullName !== "Unknown" ? fullName : "there")
-            .replace(/{{company}}/g, siteName)
-            .replace(/{{website}}/g, siteName);
+          const subject = sanitizePlainHeader(
+            rawSubject
+              .replace(/{{name}}/g, fullName !== "Unknown" ? safeCustomerNamePlain : "there")
+              .replace(/{{company}}/g, siteName)
+              .replace(/{{website}}/g, siteName),
+            160
+          );
 
           const rawMessage =
             existingSite.customerEmailMessage ||
-            `Dear ${
-              fullName !== "Unknown" ? fullName : "Valued Customer"
-            },\n\nThank you for reaching out to ${siteName}. We have successfully received your enquiry.\n\nOur specialized team is reviewing your information and will contact you shortly.`;
+            `Dear ${safeCustomerNamePlain},\n\nThank you for reaching out to ${siteName}. We have successfully received your enquiry.\n\nOur specialized team is reviewing your information and will contact you shortly.`;
 
-          const messageHtml = rawMessage
-            .replace(/{{name}}/g, fullName !== "Unknown" ? fullName : "Valued Customer")
+          const interpolatedPlainMessage = rawMessage
+            .replace(/{{name}}/g, safeCustomerNamePlain)
             .replace(/{{company}}/g, siteName)
-            .replace(/{{website}}/g, siteName)
-            .replace(/\n/g, "<br />");
+            .replace(/{{website}}/g, siteName);
 
-          const workingHours = existingSite.customerWorkingHours || "Mon - Sat: 9:00 AM - 7:00 PM";
+          const messageHtml = escapeHtml(interpolatedPlainMessage).replace(/\n/g, "<br />");
+
+          const workingHours = escapeHtml(
+            existingSite.customerWorkingHours || "Mon - Sat: 9:00 AM - 7:00 PM"
+          );
 
           const customerEmailHtml = `
             <!DOCTYPE html>
@@ -768,7 +889,7 @@ export async function POST(
               <body style="margin: 0; padding: 20px; background-color: #f9fafb; font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
                 <div style="max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e5e7eb; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.04);">
                   <div style="background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%); padding: 28px 24px; text-align: center;">
-                    <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.5px;">${siteName}</h1>
+                    <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.5px;">${safeSiteNameHtml}</h1>
                     <p style="color: #e9d5ff; margin: 6px 0 0; font-size: 13px;">Details Received · We Will Contact You Soon</p>
                   </div>
                   <div style="padding: 32px 24px; color: #374151; font-size: 15px; line-height: 1.6;">
@@ -777,10 +898,10 @@ export async function POST(
                     <div style="margin: 24px 0; padding: 18px; background: #f9fafb; border-radius: 8px; border: 1px solid #f3f4f6;">
                       <h4 style="margin: 0 0 10px; font-size: 12px; text-transform: uppercase; color: #6b7280; font-weight: 700; letter-spacing: 0.05em;">Summary of Your Submission:</h4>
                       <div style="font-size: 13.5px; color: #4b5563; line-height: 1.6;">
-                        <div>• <strong>Name:</strong> ${fullName}</div>
-                        ${phone ? `<div>• <strong>Phone:</strong> ${phone}</div>` : ""}
-                        ${city ? `<div>• <strong>Location:</strong> ${city}</div>` : ""}
-                        <div>• <strong>Status:</strong> <span style="color: #10b981; font-weight: 600;">Received & In Queue</span></div>
+                        <div>• <strong>Name:</strong> ${safeCustomerNameHtml}</div>
+                        ${phone ? `<div>• <strong>Phone:</strong> ${escapeHtml(phone)}</div>` : ""}
+                        ${city ? `<div>• <strong>Location:</strong> ${escapeHtml(city)}</div>` : ""}
+                        <div>• <strong>Status:</strong> <span style="color: #10b981; font-weight: 600;">Received &amp; In Queue</span></div>
                         <div>• <strong>Date Received:</strong> ${new Date().toLocaleDateString("en-US", {
                           month: "short",
                           day: "numeric",
@@ -794,7 +915,7 @@ export async function POST(
                     </div>
                   </div>
                   <div style="background: #fdfdfd; padding: 16px 24px; border-top: 1px solid #f3f4f6; text-align: center; font-size: 12px; color: #9ca3af;">
-                    This is an automated confirmation sent by ${siteName}. You do not need to reply to this email.
+                    This is an automated confirmation sent by ${safeSiteNameHtml}. You do not need to reply to this email.
                   </div>
                 </div>
               </body>
@@ -853,23 +974,9 @@ export async function POST(
       (revalidateTag as any)("leads_cache", { expire: 0 });
       (revalidateTag as any)("websites_stats", { expire: 0 });
       (revalidateTag as any)("activity_cache", { expire: 0 });
-    } catch (e) {}
+    } catch {}
 
-    let redirectUrl = body._redirect || body.redirect_url;
-
-    // If no explicit redirect is set, but it was a native HTML form submission, send them back to the page they came from
-    if (
-      !redirectUrl &&
-      (contentType.includes("application/x-www-form-urlencoded") ||
-        contentType.includes("multipart/form-data"))
-    ) {
-      const referer = request.headers.get("referer");
-      if (referer) {
-        const separator = referer.includes("?") ? "&" : "?";
-        redirectUrl = `${referer}${separator}lead_success=true`;
-      }
-    }
-
+    const redirectUrl = getSafeRedirectUrl(request, body, contentType);
     if (redirectUrl) {
       return NextResponse.redirect(redirectUrl, 302);
     }

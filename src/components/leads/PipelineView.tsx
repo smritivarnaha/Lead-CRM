@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
-import { getLeads, getLeadsByWebsite, updateLeadStatus, logCallAction, bulkDeleteLeads } from "@/actions/leads";
+import { getLeads, getLeadsByWebsite, updateLeadStatus, logCallAction, bulkDeleteLeads, purgeSpamLeads } from "@/actions/leads";
+import { isExistingLeadSpam } from "@/lib/spamProtection";
 import { getWebsitesList } from "@/actions/websites";
 import { LeadDetailsModal } from "@/components/leads/LeadDetailsModal";
 import { CallLogModal } from "@/components/leads/CallLogModal";
@@ -26,6 +27,7 @@ import {
   X,
   Download,
   MessageCircle,
+  ShieldAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import { KanbanBoard } from "./KanbanBoard";
@@ -68,6 +70,10 @@ type Lead = {
   temperature: string;
   phone: string | null;
   email: string | null;
+  city?: string | null;
+  state?: string | null;
+  message?: string | null;
+  rawFields?: string | null;
   website?: { id?: string; name: string; domain?: string };
   websiteId?: string;
   emailSent?: boolean;
@@ -560,6 +566,7 @@ export function PipelineView({
   // Toolbar States
   const [rowHeight, setRowHeight] = useState<"compact" | "standard" | "comfortable">("standard");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [purgingSpam, setPurgingSpam] = useState(false);
 
   // Read ?q= and ?stage= URL params on mount
   useEffect(() => {
@@ -701,6 +708,53 @@ export function PipelineView({
       return true;
     });
   }, [leads, selectedWebsiteTab, statusFilter, searchQuery]);
+
+  const detectedSpamLeads = useMemo(
+    () => filteredLeads.filter((lead) => isExistingLeadSpam(lead)),
+    [filteredLeads]
+  );
+
+  const handlePurgeSpam = async () => {
+    const targetScope = websiteId || (selectedWebsiteTab !== "all" ? selectedWebsiteTab : null);
+    const countLabel =
+      detectedSpamLeads.length > 0 ? `${detectedSpamLeads.length} detected` : "any detected";
+    if (
+      !confirm(
+        `Purge ${countLabel} bot/spam leads${
+          targetScope ? " for this website" : " across all profiles"
+        }? Legitimate patient leads will not be affected.`
+      )
+    ) {
+      return;
+    }
+
+    setPurgingSpam(true);
+    try {
+      const res = await purgeSpamLeads(targetScope);
+      if (res.success) {
+        if (res.deletedIds && res.deletedIds.length > 0) {
+          const removedSet = new Set(res.deletedIds);
+          setLeads((prev) => prev.filter((l) => !removedSet.has(l.id)));
+          setSelectedLeadIds((prev) => {
+            const next = new Set(prev);
+            res.deletedIds.forEach((id: string) => next.delete(id));
+            return next;
+          });
+          toast.success(
+            `Purged ${res.count} spam/bot lead${res.count === 1 ? "" : "s"} permanently.`
+          );
+        } else {
+          toast.info("No spam or bot leads found.");
+        }
+      } else {
+        toast.error("Failed to purge spam leads.");
+      }
+    } catch {
+      toast.error("An error occurred while purging spam leads.");
+    } finally {
+      setPurgingSpam(false);
+    }
+  };
 
   const handleExportCsv = () => {
     if (filteredLeads.length === 0) {
@@ -1164,6 +1218,21 @@ export function PipelineView({
               Kanban Board
             </button>
           </ToolbarDropdown>
+
+          {detectedSpamLeads.length > 0 && (
+            <button
+              type="button"
+              onClick={handlePurgeSpam}
+              disabled={purgingSpam}
+              className="flex items-center gap-1.5 py-1.5 px-2.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 hover:border-rose-300 font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+              title="Automatically delete detected bot/spam abuse leads"
+            >
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {purgingSpam ? "Purging..." : `Purge Spam (${detectedSpamLeads.length})`}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"

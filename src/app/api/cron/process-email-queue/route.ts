@@ -1,22 +1,23 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { escapeHtml, sanitizePlainHeader, isExistingLeadSpam } from "@/lib/spamProtection";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
+export async function GET() {
   try {
     // 1. Fetch pending queue items that are due
     const pendingItems = await prisma.emailQueue.findMany({
       where: {
         status: "PENDING",
-        scheduledFor: { lte: new Date() }
+        scheduledFor: { lte: new Date() },
       },
       include: {
         template: true,
         lead: true,
-        workspace: true
+        workspace: true,
       },
-      take: 50 // process in batches
+      take: 50, // process in batches
     });
 
     if (pendingItems.length === 0) {
@@ -27,49 +28,66 @@ export async function GET(req: Request) {
 
     // 2. Process each item
     for (const item of pendingItems) {
-      if (!item.lead.email || !item.workspace.emailApiKey || item.workspace.emailProvider !== "RESEND") {
+      if (
+        !item.lead.email ||
+        !item.workspace.emailApiKey ||
+        item.workspace.emailProvider !== "RESEND" ||
+        isExistingLeadSpam(item.lead)
+      ) {
         await prisma.emailQueue.update({
           where: { id: item.id },
-          data: { status: "FAILED" }
+          data: { status: "FAILED" },
         });
         continue;
       }
 
       const { template, lead, workspace } = item;
 
-      // Replace variables
-      const subject = template.subject
-        .replace(/{{name}}/g, lead.fullName || "")
-        .replace(/{{email}}/g, lead.email || "")
-        .replace(/{{source}}/g, lead.source || "Website")
-        .replace(/{{company}}/g, "Our Company");
+      const safeNameText = sanitizePlainHeader(lead.fullName || "", 80);
+      const safeEmailText = sanitizePlainHeader(lead.email || "", 120);
+      const safeSourceText = sanitizePlainHeader(lead.source || "Website", 80);
+
+      const safeNameHtml = escapeHtml(safeNameText);
+      const safeEmailHtml = escapeHtml(safeEmailText);
+      const safeSourceHtml = escapeHtml(safeSourceText);
+      const safeCompanyHtml = escapeHtml(workspace.name || "Our Company");
+
+      // Replace variables safely
+      const subject = sanitizePlainHeader(
+        template.subject
+          .replace(/{{name}}/g, safeNameText)
+          .replace(/{{email}}/g, safeEmailText)
+          .replace(/{{source}}/g, safeSourceText)
+          .replace(/{{company}}/g, workspace.name || "Our Company"),
+        180
+      );
 
       const rawBody = template.bodyHtml
-        .replace(/{{name}}/g, lead.fullName || "")
-        .replace(/{{email}}/g, lead.email || "")
-        .replace(/{{source}}/g, lead.source || "Website")
-        .replace(/{{company}}/g, "Our Company");
+        .replace(/{{name}}/g, safeNameHtml)
+        .replace(/{{email}}/g, safeEmailHtml)
+        .replace(/{{source}}/g, safeSourceHtml)
+        .replace(/{{company}}/g, safeCompanyHtml);
 
       const footer = `<br/><br/><hr style="border:0;border-top:1px solid #eee;"/><p style="font-size:11px;color:#888;">You are receiving this email because you recently contacted us. <a href="#">Unsubscribe</a></p>`;
       const finalHtmlBody = rawBody + footer;
 
       const fromStr = workspace.fromEmailName
-        ? `${workspace.fromEmailName} <${workspace.fromEmailAddress || "onboarding@resend.dev"}>`
-        : (workspace.fromEmailAddress || "onboarding@resend.dev");
+        ? `${sanitizePlainHeader(workspace.fromEmailName, 80)} <${workspace.fromEmailAddress || "onboarding@resend.dev"}>`
+        : workspace.fromEmailAddress || "onboarding@resend.dev";
 
       try {
         const emailRes = await fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: {
-            "Authorization": `Bearer ${(workspace.emailApiKey || "").trim()}`,
-            "Content-Type": "application/json"
+            Authorization: `Bearer ${(workspace.emailApiKey || "").trim()}`,
+            "Content-Type": "application/json",
           },
           body: JSON.stringify({
             from: fromStr,
             to: [lead.email],
             subject: subject,
             html: finalHtmlBody,
-          })
+          }),
         });
 
         if (!emailRes.ok) {
@@ -81,7 +99,7 @@ export async function GET(req: Request) {
         // Mark queue item as sent
         await prisma.emailQueue.update({
           where: { id: item.id },
-          data: { status: "SENT" }
+          data: { status: "SENT" },
         });
 
         // Log campaign
@@ -92,7 +110,7 @@ export async function GET(req: Request) {
             status: "SENT",
             sentAt: new Date(),
             workspaceId: workspace.id,
-          }
+          },
         });
 
         await prisma.emailRecipient.create({
@@ -101,16 +119,15 @@ export async function GET(req: Request) {
             leadId: lead.id,
             status: "SENT",
             sentAt: new Date(),
-            resendId: resendData.id || null
-          }
+            resendId: resendData.id || null,
+          },
         });
 
         processed.push(item.id);
-
-      } catch (err) {
+      } catch {
         await prisma.emailQueue.update({
           where: { id: item.id },
-          data: { status: "FAILED" }
+          data: { status: "FAILED" },
         });
       }
     }

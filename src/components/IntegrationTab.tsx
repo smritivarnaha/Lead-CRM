@@ -357,6 +357,7 @@ function onSheetChange(e) {
                 code={`<script>
 (function() {
   var WEBHOOK_URL = "${origin}/api/webhook/receive/${resolvedEndpointId}";
+  var PAGE_LOADED_AT = Date.now();
   document.addEventListener("submit", function(e) {
     var form = e.target;
     if (!form || form.tagName !== "FORM") return;
@@ -365,6 +366,7 @@ function onSheetChange(e) {
         page_url: window.location.href,
         page_title: document.title,
         site_url: window.location.origin,
+        _form_loaded_at: String(PAGE_LOADED_AT),
         form_name: form.getAttribute("name") || form.getAttribute("aria-label") || form.id || "Website Form"
       };
       var urlParams = new URLSearchParams(window.location.search);
@@ -377,6 +379,10 @@ function onSheetChange(e) {
         if ((el.type === "checkbox" || el.type === "radio") && !el.checked) return;
         var val = (el.value || "").trim();
         if (!val) return;
+        if (el.name === "_honeypot" || el.name === "honeypot") {
+          payload._honeypot = val;
+          return;
+        }
         var labelEl = el.id ? form.querySelector('label[for="' + el.id + '"]') : null;
         if (!labelEl && el.closest) labelEl = el.closest("label");
         var key = (labelEl ? labelEl.innerText : "") || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.name || el.id;
@@ -417,10 +423,12 @@ function onSheetChange(e) {
   <input type="hidden" name="_redirect" value="https://your-website.com/thank-you" />
   <input type="hidden" name="form_name" value="Appointment Booking Form" />
 
-  <!-- Bot Spam Honeypot (keep hidden) -->
-  <div style="display:none;" aria-hidden="true">
+  <!-- Bot Spam Honeypot & Load Timing Guard (keep hidden) -->
+  <div style="position:absolute;left:-9999px;opacity:0;pointer-events:none;" aria-hidden="true">
     <input type="text" name="_honeypot" value="" tabindex="-1" autocomplete="off" />
+    <input type="hidden" name="_form_loaded_at" id="rkvd_loaded_at" value="" />
   </div>
+  <script>document.getElementById("rkvd_loaded_at").value = String(Date.now());</script>
 
   <label for="full_name">Patient / Full Name *</label>
   <input type="text" id="full_name" name="full_name" required />
