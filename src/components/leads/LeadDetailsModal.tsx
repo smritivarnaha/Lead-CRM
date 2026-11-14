@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import {
   X,
   MapPin,
@@ -14,9 +15,11 @@ import {
   Loader2,
   MessageCircle,
   CalendarClock,
+  Trash2,
+  ExternalLink,
 } from "lucide-react";
 import { getDeduplicatedFields } from "@/lib/fieldDeduplication";
-import { updateLeadStatus, updateLeadFollowup } from "@/actions/leads";
+import { updateLeadStatus, updateLeadFollowup, deleteLead } from "@/actions/leads";
 import { addHours, format } from "date-fns";
 import { toast } from "sonner";
 
@@ -53,19 +56,35 @@ function InfoRow({
   value: string;
   wrapValue?: boolean;
 }) {
+  const trimmed = (value || "").trim();
+  const isSafeUrl = /^https?:\/\/\S+$/i.test(trimmed);
+
   return (
     <div className="flex items-start justify-between gap-3 px-4 py-2.5 bg-white border-b border-[#F3F0FF] last:border-0 hover:bg-[#F7F5FF] transition-colors">
       <span className="flex items-center gap-2 text-[12px] text-[#6B7280] font-medium shrink-0 pt-0.5">
         {icon} {label}
       </span>
-      <span
-        className={`text-[13px] font-medium text-right max-w-[62%] text-[#1A1523] ${
-          wrapValue ? "break-words whitespace-pre-wrap" : "truncate"
-        }`}
-        title={value}
-      >
-        {value}
-      </span>
+      {isSafeUrl ? (
+        <a
+          href={trimmed}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-[13px] font-semibold text-right max-w-[62%] text-[#7C3AED] hover:underline truncate"
+          title={trimmed}
+        >
+          <span className="truncate">{trimmed}</span>
+          <ExternalLink className="h-3 w-3 shrink-0" />
+        </a>
+      ) : (
+        <span
+          className={`text-[13px] font-medium text-right max-w-[62%] text-[#1A1523] ${
+            wrapValue ? "break-words whitespace-pre-wrap" : "truncate"
+          }`}
+          title={value}
+        >
+          {value}
+        </span>
+      )}
     </div>
   );
 }
@@ -74,27 +93,62 @@ export function LeadDetailsModal({
   lead,
   onClose,
   onStatusChange,
+  onDelete,
 }: {
   lead: any;
   onClose: () => void;
   onStatusChange?: (leadId: string, newStatus: string) => void;
+  onDelete?: (leadId: string) => void;
 }) {
+  const router = useRouter();
   const [notes, setNotes] = useState<any[]>([]);
   const [noteText, setNoteText] = useState("");
   const [isSavingNote, setIsSavingNote] = useState(false);
-  const [currentStatus, setCurrentStatus] = useState<string>(lead.status || "NEW");
-  const [followUpDate, setFollowUpDate] = useState<string | null>(lead.followUpAt || null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [currentStatus, setCurrentStatus] = useState<string>(lead?.status || "NEW");
+  const [followUpDate, setFollowUpDate] = useState<string | null>(lead?.followUpAt || null);
 
   useEffect(() => {
+    if (!lead?.id) return;
     setCurrentStatus(lead.status || "NEW");
     setFollowUpDate(lead.followUpAt || null);
+    setNotes([]);
     fetch(`/api/notes?leadId=${lead.id}`)
       .then((r) => r.json())
       .then((d) => {
         if (d.notes) setNotes(d.notes);
       })
       .catch(() => {});
-  }, [lead.id, lead.status, lead.followUpAt]);
+  }, [lead?.id, lead?.status, lead?.followUpAt]);
+
+  if (!lead) return null;
+
+  const handleDeleteLead = async () => {
+    if (isDeleting) return;
+    if (
+      !confirm(
+        `Delete lead "${lead.fullName || "Unknown"}" permanently? This action cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setIsDeleting(true);
+    try {
+      const res = await deleteLead(lead.id);
+      if (res.success) {
+        toast.success("Lead deleted permanently.");
+        onDelete?.(lead.id);
+        onClose();
+        router.refresh();
+      } else {
+        toast.error(res.error || "Failed to delete lead.");
+      }
+    } catch {
+      toast.error("An error occurred while deleting the lead.");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   const handleStatusUpdate = async (newStatus: string) => {
     setCurrentStatus(newStatus);
@@ -180,7 +234,7 @@ export function LeadDetailsModal({
     ["ipaddress", "ip_address", "ip", "client_ip"].includes(f.key.toLowerCase())
   )?.value;
   const fallbackPageUrl = technicalFields.find((f) =>
-    ["pageurl", "page_url"].includes(f.key.toLowerCase())
+    ["pageurl", "page_url", "source_page", "source_url"].includes(f.key.toLowerCase())
   )?.value;
 
   const resolvedIp = lead.ipAddress || fallbackIp || "—";
@@ -189,7 +243,19 @@ export function LeadDetailsModal({
   // Filter out technical fields that are already displayed in Contact & Source Details
   const uniqueTechnicalFields = technicalFields.filter((f) => {
     const k = f.key.toLowerCase().replace(/[\s_\-]+/g, "");
-    return !["ipaddress", "ip", "clientip", "remoteaddr", "pageurl", "source", "siteurl", "sitedomain"].includes(k);
+    return ![
+      "ipaddress",
+      "ip",
+      "clientip",
+      "remoteaddr",
+      "pageurl",
+      "sourcepage",
+      "sourceurl",
+      "source",
+      "sourceportal",
+      "siteurl",
+      "sitedomain",
+    ].includes(k);
   });
 
   return (
@@ -201,13 +267,25 @@ export function LeadDetailsModal({
       >
         {/* Header */}
         <div className="relative px-5 pt-6 pb-4 border-b border-[#E8E4F3]">
-          <button
-            onClick={onClose}
-            className="absolute top-4 right-4 p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#1A1523] hover:bg-slate-100 transition-colors"
-          >
-            <X className="h-5 w-5" />
-          </button>
-          <div className="flex items-center gap-3 pr-8">
+          <div className="absolute top-4 right-4 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleDeleteLead}
+              disabled={isDeleting}
+              title="Delete Lead Permanently"
+              className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-rose-600 hover:bg-rose-50 disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              {isDeleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#1A1523] hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <div className="flex items-center gap-3 pr-16">
             <div className="w-12 h-12 rounded-xl flex items-center justify-center text-white text-lg font-bold bg-gradient-to-br from-[#7C3AED] to-[#A78BFA] flex-shrink-0">
               {initials}
             </div>
@@ -457,6 +535,26 @@ export function LeadDetailsModal({
               </div>
             ))}
           </section>
+        </div>
+
+        {/* Footer: Permanent Delete Action */}
+        <div className="px-5 py-3 border-t border-[#E8E4F3] bg-[#FAF9FE] flex items-center justify-between shrink-0">
+          <button
+            type="button"
+            onClick={handleDeleteLead}
+            disabled={isDeleting}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[12px] font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            {isDeleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+            {isDeleting ? "Deleting..." : "Delete Lead"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold transition-colors cursor-pointer"
+          >
+            Close
+          </button>
         </div>
       </div>
       <style>{`@keyframes slideLeft { from { transform:translateX(100%) } to { transform:translateX(0) } }`}</style>

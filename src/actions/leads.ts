@@ -3,7 +3,7 @@
 import prisma from "@/lib/prisma";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { isExistingLeadSpam } from "@/lib/spamProtection";
-import { revalidateTag, unstable_cache } from "next/cache";
+import { revalidatePath, revalidateTag, updateTag, unstable_cache } from "next/cache";
 import { cache } from "react";
 
 const LEAD_SELECT_FIELDS = {
@@ -44,21 +44,49 @@ const getCachedLeads = unstable_cache(
     const leads = await prisma.lead.findMany({
       where: websiteId ? { websiteId } : {},
       orderBy: { createdAt: "desc" },
-      take: 200,
+      take: 300,
       select: LEAD_SELECT_FIELDS,
     });
     return JSON.parse(JSON.stringify(leads));
   },
   ["leads_list_cache"],
-  { revalidate: 20, tags: ["leads_cache"] }
+  { revalidate: 15, tags: ["leads_cache"] }
 );
 
 function invalidateLeadCaches() {
+  for (const tag of ["leads_cache", "websites_stats", "activity_cache"]) {
+    try {
+      updateTag(tag);
+    } catch {
+      try {
+        (revalidateTag as any)(tag, { expire: 0 });
+      } catch {}
+    }
+  }
   try {
-    (revalidateTag as any)("leads_cache", { expire: 0 });
-    (revalidateTag as any)("websites_stats", { expire: 0 });
-    (revalidateTag as any)("activity_cache", { expire: 0 });
-  } catch (e) {}
+    revalidatePath("/", "layout");
+    revalidatePath("/leads");
+    revalidatePath("/contacts");
+    revalidatePath("/followups");
+    revalidatePath("/");
+  } catch {}
+}
+
+/**
+ * Safely deletes leads along with any child Notes, EmailRecipients, and EmailQueues
+ * inside a single database transaction so foreign key constraints never block removal.
+ */
+async function deleteLeadIdsWithChildren(leadIds: string[]): Promise<number> {
+  if (leadIds.length === 0) return 0;
+
+  const [, , , deletedLeads] = await prisma.$transaction([
+    prisma.note.deleteMany({ where: { leadId: { in: leadIds } } }),
+    prisma.emailRecipient.deleteMany({ where: { leadId: { in: leadIds } } }),
+    prisma.emailQueue.deleteMany({ where: { leadId: { in: leadIds } } }),
+    prisma.lead.deleteMany({ where: { id: { in: leadIds } } }),
+  ]);
+
+  return deletedLeads.count;
 }
 
 export const getLeads = cache(async () => {
@@ -103,7 +131,10 @@ export async function updateLeadStatus(leadId: string, status: string) {
     if (!user) return { success: false, error: "Unauthorized" };
 
     const updatedLead = await prisma.lead.update({
-      where: { id: leadId },
+      where: {
+        id: leadId,
+        ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
+      },
       data: { status },
     });
 
@@ -121,7 +152,10 @@ export async function updateLeadPriority(leadId: string, priority: string) {
     if (!user) return { success: false, error: "Unauthorized" };
 
     const updatedLead = await prisma.lead.update({
-      where: { id: leadId },
+      where: {
+        id: leadId,
+        ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
+      },
       data: { priority },
     });
 
@@ -138,7 +172,19 @@ export async function deleteLead(leadId: string) {
     const user = await getAuthenticatedUser();
     if (!user) return { success: false, error: "Unauthorized" };
 
-    await prisma.lead.delete({ where: { id: leadId } });
+    const target = await prisma.lead.findFirst({
+      where: {
+        id: leadId,
+        ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
+      },
+      select: { id: true },
+    });
+
+    if (!target) {
+      return { success: false, error: "Lead not found or already deleted" };
+    }
+
+    await deleteLeadIdsWithChildren([target.id]);
     invalidateLeadCaches();
     return { success: true };
   } catch (error) {
@@ -152,15 +198,23 @@ export async function bulkDeleteLeads(leadIds: string[]) {
     const user = await getAuthenticatedUser();
     if (!user) return { success: false, error: "Unauthorized" };
 
-    const result = await prisma.lead.deleteMany({
+    if (!leadIds || leadIds.length === 0) {
+      return { success: true, count: 0 };
+    }
+
+    const authorizedLeads = await prisma.lead.findMany({
       where: {
         id: { in: leadIds },
         ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
       },
+      select: { id: true },
     });
 
+    const authorizedIds = authorizedLeads.map((l) => l.id);
+    const count = await deleteLeadIdsWithChildren(authorizedIds);
+
     invalidateLeadCaches();
-    return { success: true, count: result.count };
+    return { success: true, count };
   } catch (error) {
     console.error("Error bulk deleting leads:", error);
     return { success: false, error: "Failed to bulk delete leads" };
@@ -201,15 +255,10 @@ export async function purgeSpamLeads(targetWebsiteId?: string | null) {
       return { success: true, count: 0, deletedIds: [] as string[] };
     }
 
-    const result = await prisma.lead.deleteMany({
-      where: {
-        id: { in: spamIds },
-        ...(scopedWebsiteId ? { websiteId: scopedWebsiteId } : {}),
-      },
-    });
+    const deletedCount = await deleteLeadIdsWithChildren(spamIds);
 
     invalidateLeadCaches();
-    return { success: true, count: result.count, deletedIds: spamIds };
+    return { success: true, count: deletedCount, deletedIds: spamIds };
   } catch (error) {
     console.error("Error purging spam leads:", error);
     return { success: false, error: "Failed to purge spam leads" };
@@ -231,7 +280,10 @@ export async function logCallAction(
     if (followUpAt !== undefined) dataToUpdate.followUpAt = followUpAt;
 
     const updatedLead = await prisma.lead.update({
-      where: { id: leadId },
+      where: {
+        id: leadId,
+        ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
+      },
       data: dataToUpdate,
     });
 
@@ -249,7 +301,10 @@ export async function updateLeadFollowup(leadId: string, followUpAt: Date | null
     if (!user) return { success: false, error: "Unauthorized" };
 
     const updatedLead = await prisma.lead.update({
-      where: { id: leadId },
+      where: {
+        id: leadId,
+        ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
+      },
       data: { followUpAt },
     });
 

@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { useRouter } from "next/navigation";
 import { format, formatDistanceToNow, addHours, isPast } from "date-fns";
-import { Clock, ChevronDown, Phone, Mail, CheckCircle2, ArrowRight, XCircle } from "lucide-react";
+import { Clock, ChevronDown, Phone, Mail, CheckCircle2, ArrowRight, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
-import { updateLeadFollowup, updateLeadStatus, bulkDeleteLeads } from "@/actions/leads";
+import { updateLeadFollowup, updateLeadStatus, deleteLead, bulkDeleteLeads } from "@/actions/leads";
 import { LeadDetailsModal } from "./LeadDetailsModal";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
 
@@ -86,10 +87,19 @@ function FollowupTimeSelector({ lead, onUpdate }: { lead: any, onUpdate: (leadId
 }
 
 export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
+  const router = useRouter();
   const { activeWebsiteId } = useActiveProfile();
   const [leads, setLeads] = useState(initialLeads);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [selectedLead, setSelectedLead] = useState<any | null>(null);
+
+  useEffect(() => {
+    setLeads(initialLeads);
+  }, [initialLeads]);
+
+  useEffect(() => {
+    setSelectedLeadIds([]);
+  }, [activeWebsiteId]);
 
   const borderClass = "border-[#E8E4F3]";
   const trHeightClass = "h-[46px]";
@@ -107,39 +117,83 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
   });
 
   const handleUpdateFollowup = (id: string, date: Date | null) => {
-    setLeads(leads.map(l => l.id === id ? { ...l, followUpAt: date } : l));
+    setLeads((prev) => prev.map((l) => (l.id === id ? { ...l, followUpAt: date } : l)));
   };
 
   const handleMarkResolved = async (leadId: string, terminalStatus: string) => {
-    setLeads(leads.filter(l => l.id !== leadId));
+    setLeads((prev) => prev.filter((l) => l.id !== leadId));
+    setSelectedLeadIds((prev) => prev.filter((id) => id !== leadId));
     toast.success(`Lead marked as ${STAGE_STYLE[terminalStatus]?.label}`);
     await updateLeadStatus(leadId, terminalStatus);
+    router.refresh();
   };
 
+  const allVisibleSelected =
+    sortedLeads.length > 0 && sortedLeads.every((l) => selectedLeadIds.includes(l.id));
+
   const toggleSelectAll = () => {
-    if (selectedLeadIds.length === leads.length) setSelectedLeadIds([]);
-    else setSelectedLeadIds(leads.map(l => l.id));
+    if (allVisibleSelected) {
+      const visibleSet = new Set(sortedLeads.map((l) => l.id));
+      setSelectedLeadIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedLeadIds(sortedLeads.map((l) => l.id));
+    }
   };
 
   const toggleSelectLead = (id: string) => {
-    if (selectedLeadIds.includes(id)) setSelectedLeadIds(prev => prev.filter(lId => lId !== id));
-    else setSelectedLeadIds(prev => [...prev, id]);
+    if (selectedLeadIds.includes(id)) setSelectedLeadIds((prev) => prev.filter((lId) => lId !== id));
+    else setSelectedLeadIds((prev) => [...prev, id]);
+  };
+
+  const handleSingleDelete = async (lead: any) => {
+    if (
+      !confirm(
+        `Delete lead "${lead.fullName || "Unknown"}" permanently? This action cannot be undone.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const res = await deleteLead(lead.id);
+      if (res.success) {
+        setLeads((prev) => prev.filter((l) => l.id !== lead.id));
+        setSelectedLeadIds((prev) => prev.filter((id) => id !== lead.id));
+        setSelectedLead((prev: any) => (prev && prev.id === lead.id ? null : prev));
+        toast.success("Lead deleted permanently.");
+        router.refresh();
+      } else {
+        toast.error(res.error || "Failed to delete lead.");
+      }
+    } catch {
+      toast.error("An error occurred while deleting lead.");
+    }
   };
 
   const handleBulkDelete = async () => {
     if (selectedLeadIds.length === 0) return;
-    if (!confirm(`Are you sure you want to delete ${selectedLeadIds.length} follow-up leads? This action cannot be undone.`)) return;
+    const idsToDelete = [...selectedLeadIds];
+    const count = idsToDelete.length;
+    if (
+      !confirm(
+        `Are you sure you want to delete ${count} follow-up lead${count === 1 ? "" : "s"}? This action cannot be undone.`
+      )
+    )
+      return;
 
     try {
-      const res = await bulkDeleteLeads(selectedLeadIds);
+      const res = await bulkDeleteLeads(idsToDelete);
       if (res.success) {
-        setLeads(prev => prev.filter(l => !selectedLeadIds.includes(l.id)));
-        toast.success(`Successfully deleted ${selectedLeadIds.length} leads.`);
+        const deletedSet = new Set(idsToDelete);
+        setLeads((prev) => prev.filter((l) => !deletedSet.has(l.id)));
+        setSelectedLead((prev: any) => (prev && deletedSet.has(prev.id) ? null : prev));
         setSelectedLeadIds([]);
+        toast.success(`Successfully deleted ${count} lead${count === 1 ? "" : "s"}.`);
+        router.refresh();
       } else {
-        toast.error("Failed to delete leads.");
+        toast.error(res.error || "Failed to delete leads.");
       }
-    } catch (e) {
+    } catch {
       toast.error("An error occurred while deleting leads.");
     }
   };
@@ -163,7 +217,7 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
                     <input 
                       type="checkbox" 
                       className="rounded-sm border-slate-300 text-[#7C3AED] focus:ring-[#7C3AED]"
-                      checked={leads.length > 0 && selectedLeadIds.length === leads.length}
+                      checked={allVisibleSelected}
                       onChange={toggleSelectAll}
                     />
                   </div>
@@ -180,7 +234,7 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
                 <th className={`w-[180px] px-4 py-0 border-r ${borderClass} hover:bg-[#F3F0FF]`}>
                   <div className="flex items-center justify-between">NEXT FOLLOW-UP</div>
                 </th>
-                <th className={`w-[100px] px-0 py-0 ${borderClass}`}>
+                <th className={`w-[125px] px-0 py-0 ${borderClass}`}>
                   <div className="flex items-center justify-center">RESOLVE</div>
                 </th>
               </tr>
@@ -233,12 +287,12 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
                       <td className={`px-4 py-0 border-r ${borderClass}`}>
                         <FollowupTimeSelector lead={lead} onUpdate={handleUpdateFollowup} />
                       </td>
-                      <td className={`px-4 py-0 ${borderClass}`}>
-                        <div className="flex items-center justify-center gap-2 opacity-100 sm:opacity-80 sm:group-hover:opacity-100 transition-opacity">
+                      <td className={`px-3 py-0 ${borderClass}`}>
+                        <div className="flex items-center justify-center gap-1.5 opacity-100 sm:opacity-80 sm:group-hover:opacity-100 transition-opacity">
                           <button 
                             type="button"
                             onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleMarkResolved(lead.id, "CONVERTED"); }}
-                            className="h-7 w-7 rounded border border-green-200 bg-green-50 text-green-600 flex items-center justify-center hover:bg-green-100 transition-colors"
+                            className="h-7 w-7 rounded border border-green-200 bg-green-50 text-green-600 flex items-center justify-center hover:bg-green-100 transition-colors cursor-pointer"
                             title="Mark Converted"
                           >
                             <CheckCircle2 className="h-4 w-4" />
@@ -246,10 +300,18 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
                           <button 
                             type="button"
                             onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleMarkResolved(lead.id, "LOST"); }}
-                            className="h-7 w-7 rounded border border-red-200 bg-red-50 text-red-600 flex items-center justify-center hover:bg-red-100 transition-colors"
+                            className="h-7 w-7 rounded border border-amber-200 bg-amber-50 text-amber-700 flex items-center justify-center hover:bg-amber-100 transition-colors cursor-pointer"
                             title="Mark Junk/Lost"
                           >
                             <ArrowRight className="h-4 w-4 transform rotate-45" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSingleDelete(lead); }}
+                            className="h-7 w-7 rounded border border-[#E8E4F3] bg-white text-slate-400 flex items-center justify-center hover:bg-rose-50 hover:border-rose-200 hover:text-rose-600 transition-colors cursor-pointer"
+                            title="Delete Lead Permanently"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </td>
@@ -263,19 +325,48 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
       </div>
 
       {selectedLeadIds.length > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-[#1A1523] text-white px-4 py-3 rounded-full shadow-2xl flex items-center gap-4 z-50 animate-in slide-in-from-bottom-5">
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 bg-[#1A1523] text-white px-4 py-3 rounded-full shadow-2xl flex items-center gap-3 z-50 animate-in slide-in-from-bottom-5">
           <span className="text-[13px] font-semibold bg-white/10 px-2.5 py-1 rounded-full">
             {selectedLeadIds.length} selected
           </span>
           <div className="h-4 w-px bg-white/20" />
-          <button className="flex items-center gap-2 hover:bg-red-500/20 px-3 py-1.5 rounded-full transition-colors text-red-400 hover:text-red-300" onClick={handleBulkDelete}>
-            <XCircle className="h-4 w-4" /> <span className="text-[13px] font-medium">Delete Selected</span>
+          <button
+            type="button"
+            className="flex items-center gap-2 bg-rose-500/15 hover:bg-rose-500/25 px-3 py-1.5 rounded-full transition-colors text-rose-300 hover:text-rose-200 cursor-pointer"
+            onClick={handleBulkDelete}
+          >
+            <Trash2 className="h-4 w-4" /> <span className="text-[13px] font-semibold">Delete Selected</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedLeadIds([])}
+            title="Clear Selection"
+            className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
       {selectedLead && (
-        <LeadDetailsModal lead={selectedLead} onClose={() => setSelectedLead(null)} />
+        <LeadDetailsModal
+          lead={selectedLead}
+          onClose={() => setSelectedLead(null)}
+          onStatusChange={(leadId: string, newStatus: string) => {
+            if (newStatus === "CONVERTED" || newStatus === "LOST") {
+              setLeads((prev) => prev.filter((l) => l.id !== leadId));
+              setSelectedLead(null);
+            } else {
+              setLeads((prev) => prev.map((l) => (l.id === leadId ? { ...l, status: newStatus } : l)));
+              setSelectedLead((prev: any) => (prev && prev.id === leadId ? { ...prev, status: newStatus } : prev));
+            }
+          }}
+          onDelete={(deletedId: string) => {
+            setLeads((prev) => prev.filter((l) => l.id !== deletedId));
+            setSelectedLeadIds((prev) => prev.filter((id) => id !== deletedId));
+            setSelectedLead(null);
+          }}
+        />
       )}
     </div>
   );

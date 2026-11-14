@@ -1,7 +1,16 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
-import { getLeads, getLeadsByWebsite, updateLeadStatus, logCallAction, bulkDeleteLeads, purgeSpamLeads } from "@/actions/leads";
+import { useRouter } from "next/navigation";
+import {
+  getLeads,
+  getLeadsByWebsite,
+  updateLeadStatus,
+  logCallAction,
+  deleteLead,
+  bulkDeleteLeads,
+  purgeSpamLeads,
+} from "@/actions/leads";
 import { isExistingLeadSpam } from "@/lib/spamProtection";
 import { getWebsitesList } from "@/actions/websites";
 import { LeadDetailsModal } from "@/components/leads/LeadDetailsModal";
@@ -28,6 +37,7 @@ import {
   Download,
   MessageCircle,
   ShieldAlert,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { KanbanBoard } from "./KanbanBoard";
@@ -522,6 +532,7 @@ export function PipelineView({
   initialLeads?: Lead[];
   initialWebsites?: any[];
 }) {
+  const router = useRouter();
   const { activeWebsiteId, setActiveWebsiteId } = useActiveProfile();
   const [leads, setLeads] = useState<Lead[]>(initialLeads || []);
   const [websites, setWebsites] = useState<any[]>(initialWebsites || []);
@@ -533,6 +544,13 @@ export function PipelineView({
   const [callLogLead, setCallLogLead] = useState<Lead | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [searchQuery, setSearchQuery] = useState<string>("");
+
+  // Keep client leads state synced whenever Next.js refreshes server props
+  useEffect(() => {
+    if (initialLeads) {
+      setLeads(initialLeads);
+    }
+  }, [initialLeads]);
 
   // Sync with Header active profile selector if not locked to a specific websiteId route
   useEffect(() => {
@@ -642,26 +660,71 @@ export function PipelineView({
     return Array.from(map.values());
   }, [websites, leads]);
 
-  const handleBulkDelete = async () => {
-    if (selectedLeadIds.size === 0) return;
+  // Clear bulk selection when switching website profile tabs so hidden leads are never deleted
+  useEffect(() => {
+    setSelectedLeadIds(new Set());
+  }, [selectedWebsiteTab]);
+
+  const removeLeadLocally = (leadId: string) => {
+    setLeads((prev) => prev.filter((l) => l.id !== leadId));
+    setSelectedLeadIds((prev) => {
+      if (!prev.has(leadId)) return prev;
+      const next = new Set(prev);
+      next.delete(leadId);
+      return next;
+    });
+    setInspectLead((prev) => (prev && prev.id === leadId ? null : prev));
+    setCallLogLead((prev) => (prev && prev.id === leadId ? null : prev));
+  };
+
+  const handleSingleDelete = async (lead: Lead) => {
     if (
       !confirm(
-        `Are you sure you want to delete ${selectedLeadIds.size} leads? This action cannot be undone.`
+        `Delete lead "${lead.fullName || "Unknown"}" permanently? This action cannot be undone.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const res = await deleteLead(lead.id);
+      if (res.success) {
+        removeLeadLocally(lead.id);
+        toast.success("Lead deleted permanently.");
+        router.refresh();
+      } else {
+        toast.error(res.error || "Failed to delete lead.");
+      }
+    } catch {
+      toast.error("An error occurred while deleting the lead.");
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedLeadIds.size === 0) return;
+    const idsArray = Array.from(selectedLeadIds);
+    const count = idsArray.length;
+    if (
+      !confirm(
+        `Are you sure you want to delete ${count} lead${count === 1 ? "" : "s"}? This action cannot be undone.`
       )
     )
       return;
 
     try {
-      const idsArray = Array.from(selectedLeadIds);
       const res = await bulkDeleteLeads(idsArray);
       if (res.success) {
-        setLeads((prev) => prev.filter((l) => !selectedLeadIds.has(l.id)));
-        toast.success(`Successfully deleted ${selectedLeadIds.size} leads.`);
+        const deletedSet = new Set(idsArray);
+        setLeads((prev) => prev.filter((l) => !deletedSet.has(l.id)));
+        setInspectLead((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
+        setCallLogLead((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
         setSelectedLeadIds(new Set());
+        toast.success(`Successfully deleted ${count} lead${count === 1 ? "" : "s"}.`);
+        router.refresh();
       } else {
-        toast.error("Failed to delete leads.");
+        toast.error(res.error || "Failed to delete leads.");
       }
-    } catch (e) {
+    } catch {
       toast.error("An error occurred while deleting leads.");
     }
   };
@@ -743,11 +806,12 @@ export function PipelineView({
           toast.success(
             `Purged ${res.count} spam/bot lead${res.count === 1 ? "" : "s"} permanently.`
           );
+          router.refresh();
         } else {
           toast.info("No spam or bot leads found.");
         }
       } else {
-        toast.error("Failed to purge spam leads.");
+        toast.error(res.error || "Failed to purge spam leads.");
       }
     } catch {
       toast.error("An error occurred while purging spam leads.");
@@ -861,9 +925,19 @@ export function PipelineView({
     });
   };
 
+  const allFilteredSelected =
+    filteredLeads.length > 0 && filteredLeads.every((l) => selectedLeadIds.has(l.id));
+
   const toggleAll = () => {
-    if (selectedLeadIds.size === filteredLeads.length) setSelectedLeadIds(new Set());
-    else setSelectedLeadIds(new Set(filteredLeads.map((l) => l.id)));
+    if (allFilteredSelected) {
+      setSelectedLeadIds((prev) => {
+        const next = new Set(prev);
+        filteredLeads.forEach((l) => next.delete(l.id));
+        return next;
+      });
+    } else {
+      setSelectedLeadIds(new Set(filteredLeads.map((l) => l.id)));
+    }
   };
 
   const borderClass = "border-[#E8E4F3]";
@@ -1254,6 +1328,7 @@ export function PipelineView({
             onStatusChange={handleStatusChange}
             onInspect={setInspectLead}
             onCallLog={setCallLogLead}
+            onDelete={handleSingleDelete}
           />
         ) : (
           <>
@@ -1268,9 +1343,7 @@ export function PipelineView({
                     <th className={`w-[38px] px-3 py-0 border-r ${borderClass} text-center font-normal`}>
                       <input
                         type="checkbox"
-                        checked={
-                          filteredLeads.length > 0 && selectedLeadIds.size === filteredLeads.length
-                        }
+                        checked={allFilteredSelected}
                         onChange={toggleAll}
                         className="rounded-sm border-[#D1D5DB] text-[#7C3AED] focus:ring-[#7C3AED]"
                       />
@@ -1343,7 +1416,7 @@ export function PipelineView({
                         </div>
                       </th>
                     )}
-                    <th className={`w-[130px] px-2 py-0 ${borderClass} whitespace-nowrap`}>
+                    <th className={`w-[168px] px-2 py-0 ${borderClass} whitespace-nowrap`}>
                       <div className="flex items-center justify-center">CONNECT</div>
                     </th>
                   </tr>
@@ -1562,11 +1635,20 @@ export function PipelineView({
                                 </div>
                               )}
                               <button
+                                type="button"
                                 onClick={() => setInspectLead(lead)}
                                 className="w-7 h-7 rounded-lg bg-white border border-[#E8E4F3] hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900 flex items-center justify-center transition-all text-[#6B7280] shadow-sm cursor-pointer"
                                 title="Open Lead Command Drawer"
                               >
                                 <Eye className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSingleDelete(lead)}
+                                className="w-7 h-7 rounded-lg bg-white border border-[#E8E4F3] hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 flex items-center justify-center transition-all text-[#9CA3AF] shadow-sm cursor-pointer"
+                                title="Delete Lead Permanently"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           </td>
@@ -1628,12 +1710,22 @@ export function PipelineView({
                             </div>
                           </div>
                         </div>
-                        <input
-                          type="checkbox"
-                          checked={selectedLeadIds.has(lead.id)}
-                          onChange={() => toggleSelection(lead.id)}
-                          className="w-5 h-5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
-                        />
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleSingleDelete(lead)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            title="Delete Lead"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                          <input
+                            type="checkbox"
+                            checked={selectedLeadIds.has(lead.id)}
+                            onChange={() => toggleSelection(lead.id)}
+                            className="w-5 h-5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-600"
+                          />
+                        </div>
                       </div>
 
                       <div className="flex flex-col gap-2 relative">
@@ -1705,25 +1797,35 @@ export function PipelineView({
 
       {/* ─── BULK ACTIONS BAR ─── */}
       {selectedLeadIds.size > 0 && (
-        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-max bg-[#1A1523] text-white px-3 sm:px-5 py-2 sm:py-3 rounded-full shadow-2xl flex items-center gap-3 sm:gap-6 z-50 border border-white/10 animate-in slide-in-from-bottom-10 fade-in duration-200 justify-center">
-          <div className="flex items-center gap-2 border-r border-white/20 pr-3 sm:pr-6">
-            <span className="flex items-center justify-center bg-[#7C3AED] text-white text-xs font-bold w-5 h-5 rounded-full">
+        <div className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 w-[92%] max-w-max bg-[#1A1523] text-white px-3.5 sm:px-5 py-2.5 sm:py-3 rounded-full shadow-2xl flex items-center gap-2.5 sm:gap-5 z-50 border border-white/10 animate-in slide-in-from-bottom-10 fade-in duration-200 justify-center">
+          <div className="flex items-center gap-2 border-r border-white/20 pr-2.5 sm:pr-5">
+            <span className="flex items-center justify-center bg-[#7C3AED] text-white text-xs font-bold px-2 h-5 rounded-full">
               {selectedLeadIds.size}
             </span>
             <span className="text-[13px] font-medium hidden sm:inline">selected</span>
           </div>
 
-          <div className="flex items-center gap-0.5 sm:gap-1 text-[13px] font-medium">
+          <div className="flex items-center gap-1 sm:gap-1.5 text-[13px] font-medium">
             <BulkStatusDropdown
               selectedLeadIds={selectedLeadIds}
               handleStatusChange={handleStatusChange}
               setSelectedLeadIds={setSelectedLeadIds}
             />
             <button
-              className="flex items-center gap-2 hover:bg-red-500/20 px-2 sm:px-3 py-1.5 rounded transition-colors text-red-400 hover:text-red-300 ml-1 sm:ml-2"
+              type="button"
+              className="flex items-center gap-1.5 bg-rose-500/15 hover:bg-rose-500/25 px-3 py-1.5 rounded-full transition-colors text-rose-300 hover:text-rose-200 font-semibold cursor-pointer"
               onClick={handleBulkDelete}
             >
-              <XCircle className="h-4 w-4" /> <span className="hidden sm:inline">Delete</span>
+              <Trash2 className="h-4 w-4" />
+              <span>Delete</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedLeadIds(new Set())}
+              title="Clear Selection"
+              className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -1734,6 +1836,7 @@ export function PipelineView({
           lead={inspectLead}
           onClose={() => setInspectLead(null)}
           onStatusChange={handleStatusChange}
+          onDelete={removeLeadLocally}
         />
       )}
 

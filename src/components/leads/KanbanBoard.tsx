@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { DragDropContext, Droppable, Draggable, DropResult } from "@hello-pangea/dnd";
-import { Clock, ArrowRight, CheckCircle2, XCircle, HelpCircle, Mail, Phone, Eye, BellRing } from "lucide-react";
+import { Clock, ArrowRight, CheckCircle2, XCircle, HelpCircle, Mail, Phone, Eye, BellRing, Trash2 } from "lucide-react";
 
 type Lead = {
   id: string;
@@ -46,7 +46,19 @@ const HEAT_STYLE: Record<string, { dot: string }> = {
   COLD: { dot: "bg-[#EF4444]" }, 
 };
 
-export function KanbanBoard({ leads, onStatusChange, onInspect, onCallLog }: { leads: Lead[], onStatusChange: (id: string, status: string) => void, onInspect: (lead: Lead) => void, onCallLog?: (lead: Lead) => void }) {
+export function KanbanBoard({
+  leads,
+  onStatusChange,
+  onInspect,
+  onCallLog,
+  onDelete,
+}: {
+  leads: Lead[];
+  onStatusChange: (id: string, status: string) => void;
+  onInspect: (lead: Lead) => void;
+  onCallLog?: (lead: Lead) => void;
+  onDelete?: (lead: Lead) => void;
+}) {
   // @hello-pangea/dnd requires disabling strict mode rendering initially to avoid hydration mismatch
   const [isBrowser, setIsBrowser] = useState(false);
   useEffect(() => setIsBrowser(true), []);
@@ -157,9 +169,27 @@ export function KanbanBoard({ leads, onStatusChange, onInspect, onCallLog }: { l
                                     <Mail className="h-3 w-3" />
                                   </a>
                                 )}
-                                <button onClick={() => onInspect(lead)} className="w-7 h-7 rounded border border-[#E5E7EB] hover:bg-slate-50 flex items-center justify-center text-[#6B7280]">
+                                <button
+                                  type="button"
+                                  onClick={() => onInspect(lead)}
+                                  title="View Lead Details"
+                                  className="w-7 h-7 rounded border border-[#E5E7EB] hover:bg-slate-50 flex items-center justify-center text-[#6B7280] cursor-pointer"
+                                >
                                   <Eye className="h-3 w-3" />
                                 </button>
+                                {onDelete && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onDelete(lead);
+                                    }}
+                                    title="Delete Lead"
+                                    className="w-7 h-7 rounded border border-[#E5E7EB] hover:bg-rose-50 hover:border-rose-300 hover:text-rose-600 flex items-center justify-center text-[#6B7280] cursor-pointer transition-colors"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>

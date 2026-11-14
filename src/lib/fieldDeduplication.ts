@@ -37,10 +37,27 @@ const IGNORED_KEYS = new Set([
   "site_domain",
   "pageurl",
   "page_url",
+  "source_page",
+  "sourcepage",
+  "source_url",
+  "sourceurl",
+  "current_url",
+  "currenturl",
   "pagetitle",
   "page_title",
+  "referer_title",
+  "referertitle",
   "action",
   "submit",
+  "event",
+  "dial_code",
+  "dialcode",
+  "submitted_at",
+  "submittedat",
+  "timestamp",
+  "recaptcha_site_key",
+  "recaptcha_secret",
+  "recaptcha_token",
   "form_id",
   "form_name",
   "formid",
@@ -69,6 +86,8 @@ const TECHNICAL_KEYS = new Set([
   "ipaddress",
   "ip_address",
   "source",
+  "source_portal",
+  "sourceportal",
   "useragent",
   "user_agent",
   "referer",
@@ -121,8 +140,10 @@ export function formatFieldTitle(key: string): string {
   if (lower === "emailaddress" || lower === "email" || lower === "youremail") return "Email Address";
   if (lower === "medicalconcern" || lower === "symptoms" || lower === "medicalsymptoms") return "Medical Concern";
   if (lower === "yourmessage" || lower === "message" || lower === "msg") return "Message";
-  if (lower === "appointmentdate" || lower === "preferreddate") return "Appointment Date";
+  if (lower === "appointmentdate" || lower === "preferreddate" || lower === "bookingdate") return "Appointment Date";
   if (lower === "appointmenttime" || lower === "preferredtime") return "Preferred Time";
+  if (lower === "reporturl" || lower === "medicalreporturl" || lower === "medicalreport") return "Medical Report";
+  if (lower === "fileurl" || lower === "attachmenturl" || lower === "documenturl") return "Attachment Link";
 
   return cleanedKey
     .replace(/^[_\-]+/, "")
@@ -409,6 +430,8 @@ function isMessageFieldKey(rawKey: string): boolean {
     "problem",
     "healthissue",
     "notes",
+    "remarks",
+    "remark",
     "additionalinfo",
     "howcanwehelp",
   ].some((k) => lowerNoSep === k || lowerNoSep.includes(k));
@@ -540,8 +563,11 @@ export function extractCanonicalLeadData(flatBody: Record<string, string>) {
   let message: string | null = null;
   for (const [k, v] of entries) {
     if (isMessageFieldKey(k)) {
-      message = v.trim();
-      break;
+      const trimmedMsg = v.trim();
+      if (trimmedMsg && !["none", "n/a", "na", "nil", "-"].includes(trimmedMsg.toLowerCase())) {
+        message = trimmedMsg;
+        break;
+      }
     }
   }
 
@@ -624,6 +650,7 @@ export function getDeduplicatedFields(
   const generalCustomFields: CleanLeadField[] = [];
 
   const seenKeyValPairs = new Set<string>();
+  const seenSemanticAliasValues = new Set<string>();
   const seenPhoneDigits = new Set<string>();
   if (primaryPhoneDigits) seenPhoneDigits.add(primaryPhoneDigits);
 
@@ -713,6 +740,9 @@ export function getDeduplicatedFields(
     }
 
     // 7. Check if this field is the SAME message as the primary Message
+    if (isMessageFieldKey(cleanK) && ["none", "n/a", "na", "nil", "-"].includes(lowerVal)) {
+      return;
+    }
     if (primaryMessage && lowerVal === primaryMessage) {
       if (messageField && (lowerNoSep.includes("symptom") || lowerNoSep.includes("concern"))) {
         messageField.label = "Medical Concern";
@@ -736,7 +766,58 @@ export function getDeduplicatedFields(
       return;
     }
 
-    // 9. Preserve ALL other custom form fields (e.g. Patient Age, Gender, Department, Date, Time, Alternate Phone, etc.)
+    // 9. Collapse multi-alias custom keys carrying the exact same value within the same semantic group
+    // (e.g. report_url + file_url + attachment_url, or procedure + procedure_of_interest + service, or appointment_date + appointment_slot)
+    let semanticGroup = "";
+    if (
+      [
+        "reporturl",
+        "medicalreporturl",
+        "fileurl",
+        "attachmenturl",
+        "attachment",
+        "file",
+        "medicalreport",
+        "documenturl",
+      ].includes(lowerNoSep)
+    ) {
+      semanticGroup = "file_attachment";
+    } else if (
+      [
+        "procedure",
+        "procedureofinterest",
+        "service",
+        "specialty",
+        "speciality",
+        "department",
+        "treatment",
+        "treatmentservice",
+        "condition",
+        "gynecologycondition",
+      ].includes(lowerNoSep)
+    ) {
+      semanticGroup = "clinical_service";
+    } else if (
+      [
+        "date",
+        "appointmentdate",
+        "preferredappointmentdate",
+        "preferreddate",
+        "appointmentslot",
+        "bookingdate",
+      ].includes(lowerNoSep)
+    ) {
+      semanticGroup = "appointment_date";
+    }
+    if (semanticGroup) {
+      const aliasSig = `${semanticGroup}::${lowerVal}`;
+      if (seenSemanticAliasValues.has(aliasSig)) {
+        return;
+      }
+      seenSemanticAliasValues.add(aliasSig);
+    }
+
+    // 10. Preserve ALL other custom form fields (e.g. Patient Age, Gender, Department, Date, Time, Alternate Phone, etc.)
     const cleanLabel = formatFieldTitle(cleanK);
     const dedupSignature = `${cleanLabel.toLowerCase()}::${lowerVal}`;
     if (seenKeyValPairs.has(dedupSignature)) {

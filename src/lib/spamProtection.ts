@@ -6,6 +6,10 @@
  * 2. Automated casino / crypto / SEO spam botnets (e.g. 1win / go-bv.php)
  * 3. Random alphanumeric gibberish bots targeting native HTML forms
  * 4. Honeypot & sub-second automated submissions
+ *
+ * Designed for zero false positives on legitimate healthcare / clinic forms,
+ * including multi-step forms with `source_page`, medical report file uploads
+ * (`report_url`, `file_url`, `attachment`, etc.), and multi-alias payloads.
  */
 
 export interface CanonicalLeadFields {
@@ -62,10 +66,30 @@ export function sanitizeHttpUrl(url: string | null | undefined, fallback = "#"):
   return escapeHtml(trimmed);
 }
 
-// System / tracking keys whose values legitimately contain URLs or technical strings
-const SYSTEM_URL_KEYS = new Set([
+// System, tracking, page-url, and captcha keys that legitimately carry URLs or tokens
+const SYSTEM_METADATA_KEYS = new Set([
   "page_url",
   "pageurl",
+  "source_page",
+  "sourcepage",
+  "source_url",
+  "sourceurl",
+  "current_url",
+  "currenturl",
+  "form_url",
+  "formurl",
+  "page_link",
+  "pagelink",
+  "landing_page",
+  "landingpage",
+  "entry_url",
+  "entryurl",
+  "referrer_url",
+  "referrerurl",
+  "referer_url",
+  "refererurl",
+  "origin_url",
+  "originurl",
   "site_url",
   "siteurl",
   "site_domain",
@@ -83,6 +107,23 @@ const SYSTEM_URL_KEYS = new Set([
   "post_id",
   "postid",
   "queried_id",
+  "queriedid",
+  "g-recaptcha-response",
+  "grecaptcharesponse",
+  "recaptcha",
+  "recaptcha_token",
+  "recaptchatoken",
+  "recaptcha_site_key",
+  "recaptchasitekey",
+  "recaptcha_secret",
+  "recaptchasecret",
+  "cf-turnstile-response",
+  "cfturnstileresponse",
+  "h-captcha-response",
+  "hcaptcharesponse",
+  "submitted_at",
+  "submittedat",
+  "timestamp",
 ]);
 
 const HONEYPOT_KEYS = [
@@ -141,6 +182,86 @@ const VALID_DATE_WORDS_REGEX =
   /\b(today|tomorrow|tmrw|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun|jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december|week|month|morning|afternoon|evening|night|urgent|emergency|asap|soon|anytime|any\s*day|flexible|later|not\s*sure|na|n\/a|none|nil|aaj|kal|parso)\b/i;
 
 /**
+ * Checks if a field key legitimately allows URLs (e.g. uploaded medical reports,
+ * attachments, page/source URLs, website/portfolio links, or free-text message/remarks).
+ */
+function isUrlAllowedInFieldKey(keyNorm: string): boolean {
+  if (SYSTEM_METADATA_KEYS.has(keyNorm)) return true;
+  return [
+    "url",
+    "link",
+    "page",
+    "site",
+    "website",
+    "domain",
+    "report",
+    "file",
+    "attachment",
+    "document",
+    "upload",
+    "media",
+    "image",
+    "photo",
+    "scan",
+    "xray",
+    "mri",
+    "prescription",
+    "message",
+    "query",
+    "remark",
+    "note",
+    "comment",
+    "description",
+    "detail",
+    "concern",
+    "symptom",
+    "linkedin",
+    "portfolio",
+    "social",
+  ].some((token) => keyNorm.includes(token));
+}
+
+/**
+ * Checks if a URL belongs to trusted cloud storage, WordPress media uploads,
+ * or the submitting website's own domain.
+ */
+function isTrustedOrSameSiteUrl(urlStr: string, knownSiteHost: string | null): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    const path = parsed.pathname.toLowerCase();
+
+    if (knownSiteHost && (host === knownSiteHost || host.endsWith(`.${knownSiteHost}`))) {
+      return true;
+    }
+
+    if (path.includes("/wp-content/uploads/")) {
+      return true;
+    }
+
+    if (
+      [
+        "drive.google.com",
+        "docs.google.com",
+        "dropbox.com",
+        "dl.dropboxusercontent.com",
+        "icloud.com",
+        "onedrive.live.com",
+        "1drv.ms",
+      ].some((trusted) => host === trusted || host.endsWith(`.${trusted}`)) ||
+      host.endsWith(".amazonaws.com") ||
+      host.endsWith(".cloudinary.com") ||
+      host.endsWith(".supabase.co")
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
  * Detects whether a date field (e.g. `appointment_date`) contains random bot gibberish
  * like `3e1a7u`, `fwqarp`, `dt8efe`, `x657ow`, `9iugu1`.
  */
@@ -151,8 +272,8 @@ function isGibberishDateValue(val: string): boolean {
   // Contains HTML or URL -> definitely invalid
   if (/<[^>]+>|https?:\/\/|www\./i.test(s)) return true;
 
-  // Standard numeric dates (2026-11-12, 12/11/2026, 12.11.26, 15-11-2026)
-  if (/^\d{1,4}[\-\/\.\s]\d{1,2}([\-\/\.\s]\d{1,4})?/.test(s)) return false;
+  // Standard numeric or ISO dates (2026-11-12, 2026-11-12T10:30:00Z, 12/11/2026, 12.11.26)
+  if (/^\d{1,4}[\-\/\.\s]\d{1,2}([\-\/\.\sT]\d{1,4})?/.test(s)) return false;
 
   // Purely numeric day/year or time (e.g. "15", "1030", "20261112")
   if (/^[\d\s:\-\/\.]+$/.test(s)) return false;
@@ -193,7 +314,7 @@ function isGibberishCityValue(val: string): boolean {
   // Single continuous token (no spaces) mixing letters and digits (e.g. "lehge3", "73bgad", "cq4rx0")
   // Real cities never mix digits inside a single spaceless word.
   if (!/\s/.test(s) && s.length >= 4 && s.length <= 14 && /[a-z]/i.test(s) && /\d/.test(s)) {
-    // Allow common Indian sector shorthand like "Sec-17" or "Phase-2" if hyphenated
+    // Allow common Indian sector shorthand like "Sec-17" or "Phase-2"
     if (/^(sec|sector|phase|ward|block|plot|flat|nh)[\-_]?\d+[a-z]?$/i.test(s)) {
       return false;
     }
@@ -218,14 +339,15 @@ function analyzePhoneSuspicion(phone: string | null): { instantBlockReason?: str
   const digits = trimmed.replace(/\D/g, "");
   if (digits.length === 0) return { suspicionScore: 0 };
 
-  // All identical digits (e.g. 0000000000, 9999999999)
-  if (digits.length >= 8 && /^(\d)\1+$/.test(digits)) {
-    return { instantBlockReason: "Repeating fake digits in phone number", suspicionScore: 100 };
+  // Starts with 000 (invalid phone prefix, e.g. 0000000000 or 009038...)
+  if (/^000/.test(digits)) {
+    return { instantBlockReason: "Invalid all-zero prefix in phone number", suspicionScore: 100 };
   }
 
-  // Starts with 000
-  if (/^000/.test(digits)) {
-    return { instantBlockReason: "Invalid leading zeros in phone number", suspicionScore: 100 };
+  // Repeating digits (e.g. 9999999999 used by QA testers -> mild score only so real tests pass,
+  // while bots combining fake digits with gibberish city or .ru email still get blocked)
+  if (digits.length >= 8 && /^(\d)\1+$/.test(digits)) {
+    return { suspicionScore: 30 };
   }
 
   // Botnet signature: exact 12 raw digits with NO '+' sign, NOT starting with Indian 91[6-9]
@@ -240,6 +362,31 @@ function analyzePhoneSuspicion(phone: string | null): { instantBlockReason?: str
   }
 
   return { suspicionScore: 0 };
+}
+
+function extractKnownSiteHost(flatBody: Record<string, any>): string | null {
+  const candidates = [
+    flatBody.site_url,
+    flatBody.siteUrl,
+    flatBody.site_domain,
+    flatBody.page_url,
+    flatBody.pageUrl,
+    flatBody.source_page,
+    flatBody.sourcePage,
+    flatBody.source_url,
+  ];
+  for (const c of candidates) {
+    if (!c || typeof c !== "string") continue;
+    const raw = c.trim();
+    if (!raw) continue;
+    try {
+      const url = /^https?:\/\//i.test(raw) ? new URL(raw) : new URL(`https://${raw}`);
+      return url.hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 /**
@@ -277,6 +424,7 @@ export function analyzeLeadForSpam(
   const phone = canonical.phone ? canonical.phone.trim() : null;
   const city = canonical.city ? canonical.city.trim() : null;
   const state = canonical.state ? canonical.state.trim() : null;
+  const knownSiteHost = extractKnownSiteHost(flatBody);
 
   // 3. Strict validation on Person Name (blocks the 3,500-char HTML casino relay payload immediately)
   if (fullName && fullName !== "Unknown") {
@@ -303,12 +451,22 @@ export function analyzeLeadForSpam(
     }
   }
 
-  // 4. Scan all non-system user-submitted fields for HTML injection, phishing links, & casino keywords
-  let totalUserUrls = 0;
+  // 4. Scan non-system user-submitted fields for HTML injection, phishing links, & casino keywords
+  const distinctUntrustedExternalUrls = new Set<string>();
+
   for (const [rawKey, rawVal] of Object.entries(flatBody)) {
     if (rawVal === null || rawVal === undefined) continue;
-    const keyNorm = rawKey.toLowerCase().replace(/[\s_\-]+/g, "");
-    if (SYSTEM_URL_KEYS.has(rawKey.toLowerCase()) || SYSTEM_URL_KEYS.has(keyNorm) || rawKey.startsWith("_")) {
+    const keyLower = rawKey.toLowerCase().trim();
+    const keyNorm = keyLower.replace(/[\s_\-]+/g, "");
+
+    if (
+      SYSTEM_METADATA_KEYS.has(keyLower) ||
+      SYSTEM_METADATA_KEYS.has(keyNorm) ||
+      rawKey.startsWith("_") ||
+      keyNorm.includes("recaptcha") ||
+      keyNorm.includes("turnstile") ||
+      keyNorm.includes("nonce")
+    ) {
       continue;
     }
 
@@ -327,22 +485,24 @@ export function analyzeLeadForSpam(
 
     // Check raw name keys even if canonical.fullName fell back to something else
     if (
-      (keyNorm === "name" || keyNorm === "fullname" || keyNorm === "patientname" || keyNorm === "yourname") &&
+      (keyNorm === "name" ||
+        keyNorm === "fullname" ||
+        keyNorm === "patientname" ||
+        keyNorm === "yourname" ||
+        keyNorm === "firstname" ||
+        keyNorm === "lastname") &&
       (strVal.length > 85 || /https?:\/\/|www\.|<[a-z]/i.test(strVal))
     ) {
       return {
         isSpam: true,
         score: 100,
-        reason: `Invalid markup/length in raw "${rawKey}" field`,
+        reason: `Invalid markup/URL/length in raw "${rawKey}" field`,
       };
     }
 
     // Check appointment / preferred date fields for bot gibberish (e.g. "3e1a7u", "fwqarp", "x657ow")
-    if (
-      (keyNorm.includes("date") || keyNorm === "appointmentdate" || keyNorm === "preferreddate" || keyNorm === "bookingdate") &&
-      !keyNorm.includes("update") &&
-      !keyNorm.includes("candidate")
-    ) {
+    // Only match actual date keys (exact "date", "dob", or ending with "date")
+    if (keyNorm === "date" || keyNorm === "dob" || keyNorm.endsWith("date")) {
       if (isGibberishDateValue(strVal)) {
         return {
           isSpam: true,
@@ -352,28 +512,34 @@ export function analyzeLeadForSpam(
       }
     }
 
-    // Count HTTP(S) URLs in user fields (allow at most 1 cloud report link like Google Drive in message)
+    // Inspect URLs in user fields:
+    // - Never allowed in non-URL fields like treatment/age/gender/procedure
+    // - Allowed in URL/page/report/file/attachment/website/message/remarks fields
+    // - Deduplicated across alias keys so multi-alias payloads (e.g. report_url + file_url) are never penalized
     const urlMatches = strVal.match(/https?:\/\/[^\s"'<>]+/gi);
     if (urlMatches) {
-      const nonCloudUrls = urlMatches.filter(
-        (u) => !/^https?:\/\/(drive\.google\.com|docs\.google\.com|www\.dropbox\.com|icloud\.com)\//i.test(u)
-      );
-      totalUserUrls += nonCloudUrls.length;
-      if (nonCloudUrls.length > 0 && !keyNorm.includes("message") && !keyNorm.includes("query") && !keyNorm.includes("report")) {
-        return {
-          isSpam: true,
-          score: 100,
-          reason: `Unexpected URL in "${rawKey}"`,
-        };
+      for (const matchedUrl of urlMatches) {
+        const cleanUrl = matchedUrl.replace(/[.,;)\]]+$/, "");
+        if (isTrustedOrSameSiteUrl(cleanUrl, knownSiteHost)) {
+          continue;
+        }
+        if (!isUrlAllowedInFieldKey(keyNorm)) {
+          return {
+            isSpam: true,
+            score: 100,
+            reason: `Unexpected external URL in "${rawKey}"`,
+          };
+        }
+        distinctUntrustedExternalUrls.add(cleanUrl.toLowerCase());
       }
     }
   }
 
-  if (totalUserUrls >= 2) {
+  if (distinctUntrustedExternalUrls.size >= 3) {
     return {
       isSpam: true,
       score: 100,
-      reason: `Multiple external URLs (${totalUserUrls}) in form submission`,
+      reason: `Multiple untrusted external URLs (${distinctUntrustedExternalUrls.size}) in submission`,
     };
   }
 
@@ -459,7 +625,6 @@ export function isExistingLeadSpam(lead: {
     try {
       parsedRaw = JSON.parse(lead.rawFields);
     } catch {
-      // Check raw string directly if malformed JSON
       for (const { pattern } of SPAM_CONTENT_PATTERNS) {
         if (pattern.test(lead.rawFields)) return true;
       }

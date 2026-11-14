@@ -118,7 +118,7 @@ export async function POST(
       request.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
       request.headers.get("x-real-ip") ||
       "unknown";
-    if (isIpRateLimited(clientIp, 10, 60000)) {
+    if (isIpRateLimited(clientIp, 25, 60000)) {
       console.warn(`[WEBHOOK RATE-LIMITED] IP ${clientIp} exceeded rate threshold.`);
       return NextResponse.json(
         { success: false, error: "Too many requests. Please wait a moment." },
@@ -208,6 +208,8 @@ export async function POST(
         body.site_domain ||
         body.page_url ||
         body.pageUrl ||
+        body.source_page ||
+        body.source_url ||
         request.headers.get("referer") ||
         request.headers.get("origin");
 
@@ -343,7 +345,7 @@ export async function POST(
         },
       });
 
-      if (recentIpLeadCount >= 4) {
+      if (recentIpLeadCount >= 12) {
         console.warn(
           `[WEBHOOK IP FLOOD BLOCKED] IP ${ipAddress} submitted ${recentIpLeadCount} leads in 10m for ${websiteId}. Dropping.`
         );
@@ -351,15 +353,16 @@ export async function POST(
       }
     }
 
-    // --- Duplicate Submission Debouncing (10-Minute Window) ---
-    // Prevents impatient double-clicks, page reloads, or retry bots from creating duplicate leads
-    // or wasting Fast2SMS / Resend credits.
+    // --- Duplicate Submission Debouncing (60-Second Double-Click Window) ---
+    // Debounces accidental double-clicks of the exact same person + phone/email within 60s,
+    // without blocking repeat QA test leads or family members sharing a phone number.
     if (phone || email) {
-      const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+      const sixtySecondsAgo = new Date(Date.now() - 60 * 1000);
       const duplicateLead = await prisma.lead.findFirst({
         where: {
           websiteId,
-          createdAt: { gte: tenMinutesAgo },
+          createdAt: { gte: sixtySecondsAgo },
+          fullName: { equals: fullName, mode: "insensitive" },
           OR: [
             phone ? { phone } : undefined,
             email ? { email } : undefined,
@@ -370,7 +373,7 @@ export async function POST(
 
       if (duplicateLead) {
         console.log(
-          `[WEBHOOK DEDUPLICATED] Ignored duplicate submission for website ${websiteId} (${phone || email}) within 10m.`
+          `[WEBHOOK DEDUPLICATED] Ignored double-submit for website ${websiteId} (${fullName} / ${phone || email}) within 60s.`
         );
 
         const redirectUrl = getSafeRedirectUrl(request, body, contentType);
@@ -406,7 +409,13 @@ export async function POST(
     } else if (userAgent.includes("Make") || userAgent.includes("Integromat")) {
       detectedSource = "Make.com";
     } else {
-      detectedSource = body.source || body.form_name || body.formName || body.form_id || "Website Form";
+      detectedSource =
+        body.source ||
+        body.source_portal ||
+        body.form_name ||
+        body.formName ||
+        body.form_id ||
+        "Website Form";
     }
 
     const source = cleanStr(detectedSource);
@@ -417,8 +426,14 @@ export async function POST(
     const utmContent = cleanStr(body.utm_content || body.utmContent);
     const utmTerm = cleanStr(body.utm_term || body.utmTerm);
 
-    const pageUrl = cleanStr(body.pageUrl || body.page_url || request.headers.get("referer"));
-    const pageTitle = cleanStr(body.pageTitle || body.page_title);
+    const pageUrl = cleanStr(
+      body.pageUrl ||
+        body.page_url ||
+        body.source_page ||
+        body.source_url ||
+        request.headers.get("referer")
+    );
+    const pageTitle = cleanStr(body.pageTitle || body.page_title || body.referer_title);
 
     // --- Smart Lead Routing ---
     let assignedToId: string | null = null;
@@ -970,10 +985,11 @@ export async function POST(
     console.log(`[WEBHOOK SUCCESS] Lead saved: ${newLead.id} for website: ${websiteId}`);
 
     try {
-      const { revalidateTag } = await import("next/cache");
+      const { revalidateTag, revalidatePath } = await import("next/cache");
       (revalidateTag as any)("leads_cache", { expire: 0 });
       (revalidateTag as any)("websites_stats", { expire: 0 });
       (revalidateTag as any)("activity_cache", { expire: 0 });
+      revalidatePath("/", "layout");
     } catch {}
 
     const redirectUrl = getSafeRedirectUrl(request, body, contentType);
