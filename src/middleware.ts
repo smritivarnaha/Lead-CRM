@@ -17,7 +17,11 @@ export default clerkMiddleware(async (auth, request) => {
     return NextResponse.redirect(newUrl, 308);
   }
 
-  if (!isPublicRoute(request)) {
+  const isBearerProtectedAdminApi =
+    request.nextUrl.pathname === '/api/leads/resend-alert' &&
+    Boolean(request.headers.get('authorization')?.startsWith('Bearer '));
+
+  if (!isPublicRoute(request) && !isBearerProtectedAdminApi) {
     await auth.protect({
       unauthenticatedUrl: new URL('/sign-in', request.url).toString(),
     });

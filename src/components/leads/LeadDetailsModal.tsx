@@ -17,9 +17,15 @@ import {
   CalendarClock,
   Trash2,
   ExternalLink,
+  CheckCircle2,
 } from "lucide-react";
 import { getDeduplicatedFields } from "@/lib/fieldDeduplication";
-import { updateLeadStatus, updateLeadFollowup, deleteLead } from "@/actions/leads";
+import {
+  updateLeadStatus,
+  updateLeadFollowup,
+  deleteLead,
+  resendLeadAdminEmail,
+} from "@/actions/leads";
 import { addHours, format } from "date-fns";
 import { toast } from "sonner";
 
@@ -105,6 +111,8 @@ export function LeadDetailsModal({
   const [noteText, setNoteText] = useState("");
   const [isSavingNote, setIsSavingNote] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isResendingEmail, setIsResendingEmail] = useState(false);
+  const [emailAlertSent, setEmailAlertSent] = useState<boolean>(Boolean(lead?.emailSent));
   const [currentStatus, setCurrentStatus] = useState<string>(lead?.status || "NEW");
   const [followUpDate, setFollowUpDate] = useState<string | null>(lead?.followUpAt || null);
 
@@ -112,6 +120,7 @@ export function LeadDetailsModal({
     if (!lead?.id) return;
     setCurrentStatus(lead.status || "NEW");
     setFollowUpDate(lead.followUpAt || null);
+    setEmailAlertSent(Boolean(lead.emailSent));
     setNotes([]);
     fetch(`/api/notes?leadId=${lead.id}`)
       .then((r) => r.json())
@@ -147,6 +156,27 @@ export function LeadDetailsModal({
       toast.error("An error occurred while deleting the lead.");
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleResendClientAlert = async () => {
+    if (isResendingEmail) return;
+    setIsResendingEmail(true);
+    try {
+      const res = await resendLeadAdminEmail(lead.id);
+      if (res.success) {
+        setEmailAlertSent(true);
+        toast.success(
+          `Lead alert sent to ${(res.recipients || []).join(", ") || "configured client email(s)"}`
+        );
+        router.refresh();
+      } else {
+        toast.error(res.error || "Failed to resend lead alert email.");
+      }
+    } catch {
+      toast.error("An error occurred while resending the alert email.");
+    } finally {
+      setIsResendingEmail(false);
     }
   };
 
@@ -355,6 +385,40 @@ export function LeadDetailsModal({
           )}
 
           {/* Interactive Stage Switcher inside Drawer */}
+          <div className="flex items-center justify-between gap-2 bg-emerald-50/60 border border-emerald-200/80 rounded-xl px-3.5 py-2.5">
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold text-slate-800 flex items-center gap-1.5">
+                {emailAlertSent ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    <span>Client Alert Email Sent</span>
+                  </>
+                ) : (
+                  <>
+                    <Mail className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                    <span>Client Alert Email Not Sent</span>
+                  </>
+                )}
+              </p>
+              <p className="text-[10.5px] text-slate-500 truncate">
+                Send full lead details to Settings → Admin Email(s)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleResendClientAlert}
+              disabled={isResendingEmail}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11.5px] font-semibold transition-colors shrink-0 cursor-pointer shadow-2xs"
+            >
+              {isResendingEmail ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              <span>{isResendingEmail ? "Sending..." : emailAlertSent ? "Resend Alert" : "Send Alert"}</span>
+            </button>
+          </div>
+
           <section className="bg-slate-50/70 border border-[#E8E4F3] rounded-xl p-3">
             <p className="text-[10.5px] font-bold text-[#6B7280] uppercase tracking-wider mb-2">
               Update Lead Stage

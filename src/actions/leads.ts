@@ -3,6 +3,7 @@
 import prisma from "@/lib/prisma";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { isExistingLeadSpam } from "@/lib/spamProtection";
+import { AdminAlertDispatchResult, sendLeadAdminAlertById } from "@/lib/adminAlertEmail";
 import { revalidatePath, revalidateTag, updateTag, unstable_cache } from "next/cache";
 import { cache } from "react";
 
@@ -313,5 +314,36 @@ export async function updateLeadFollowup(leadId: string, followUpAt: Date | null
   } catch (error) {
     console.error("Error updating followup date:", error);
     return { success: false, error: "Failed to update followup date" };
+  }
+}
+
+export async function resendLeadAdminEmail(
+  leadId: string
+): Promise<AdminAlertDispatchResult & { leadName?: string; websiteName?: string }> {
+  try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, recipients: [], error: "Unauthorized" };
+
+    const target = await prisma.lead.findFirst({
+      where: {
+        id: leadId,
+        ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
+      },
+      select: { id: true },
+    });
+
+    if (!target) {
+      return { success: false, recipients: [], error: "Lead not found or access denied" };
+    }
+
+    const result = await sendLeadAdminAlertById(target.id, { ignoreEnabledFlag: true });
+    if (result.success) {
+      invalidateLeadCaches();
+    }
+
+    return result;
+  } catch (error) {
+    console.error("Error resending lead admin alert email:", error);
+    return { success: false, recipients: [], error: "Failed to resend lead alert email" };
   }
 }
