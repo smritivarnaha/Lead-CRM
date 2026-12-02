@@ -38,8 +38,10 @@ import {
   MessageCircle,
   ShieldAlert,
   Trash2,
+  Share2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { buildLeadWhatsAppShareUrl } from "@/lib/leadShare";
 import { KanbanBoard } from "./KanbanBoard";
 
 const DATE_FORMATTER = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
@@ -83,8 +85,9 @@ type Lead = {
   city?: string | null;
   state?: string | null;
   message?: string | null;
+  pageUrl?: string | null;
   rawFields?: string | null;
-  website?: { id?: string; name: string; domain?: string };
+  website?: { id?: string; name: string; domain?: string; adminPhone?: string | null };
   websiteId?: string;
   emailSent?: boolean;
   smsSent?: boolean;
@@ -1416,7 +1419,7 @@ export function PipelineView({
                         </div>
                       </th>
                     )}
-                    <th className={`w-[168px] px-2 py-0 ${borderClass} whitespace-nowrap`}>
+                    <th className={`w-[196px] px-2 py-0 ${borderClass} whitespace-nowrap`}>
                       <div className="flex items-center justify-center">CONNECT</div>
                     </th>
                   </tr>
@@ -1612,7 +1615,7 @@ export function PipelineView({
                                   target="_blank"
                                   rel="noreferrer"
                                   className="w-7 h-7 rounded-lg bg-white border border-[#E8E4F3] hover:bg-emerald-50 hover:border-emerald-500 hover:text-emerald-600 flex items-center justify-center transition-all text-[#6B7280] shadow-sm"
-                                  title="WhatsApp Message"
+                                  title="WhatsApp Message to Lead"
                                 >
                                   <MessageCircle className="h-3.5 w-3.5" />
                                 </a>
@@ -1621,6 +1624,15 @@ export function PipelineView({
                                   <MessageCircle className="h-3.5 w-3.5" />
                                 </div>
                               )}
+                              <a
+                                href={buildLeadWhatsAppShareUrl(lead)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="w-7 h-7 rounded-lg bg-white border border-[#E8E4F3] hover:bg-[#F0FDF4] hover:border-[#25D366] hover:text-[#16A34A] flex items-center justify-center transition-all text-[#6B7280] shadow-sm"
+                                title="Share Lead on WhatsApp"
+                              >
+                                <Share2 className="h-3.5 w-3.5" />
+                              </a>
                               {lead.email ? (
                                 <a
                                   href={`mailto:${lead.email}`}
@@ -1785,6 +1797,14 @@ export function PipelineView({
                           </div>
                         )}
                       </div>
+                      <a
+                        href={buildLeadWhatsAppShareUrl(lead)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-center gap-1.5 py-2 bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-lg text-[#15803D] text-[11.5px] font-bold transition-colors"
+                      >
+                        <Share2 className="h-3.5 w-3.5" /> Share Lead on WhatsApp
+                      </a>
                     </div>
                   );
                 })

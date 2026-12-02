@@ -2,11 +2,12 @@
 
 import React, { useState, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Phone, Mail, MessageCircle, MapPin, Globe, Users, ExternalLink, X, Trash2 } from "lucide-react";
+import { Search, Phone, Mail, MessageCircle, MapPin, Globe, Users, ExternalLink, X, Trash2, Share2 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { toast } from "sonner";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
 import { bulkDeleteLeads } from "@/actions/leads";
+import { buildLeadWhatsAppShareUrl } from "@/lib/leadShare";
 import { LeadDetailsModal } from "./LeadDetailsModal";
 
 function formatWhatsAppUrl(phone: string, name?: string) {
@@ -260,6 +261,15 @@ export function ContactsView({ initialLeads }: { initialLeads: any[] }) {
                             <Mail className="w-3.5 h-3.5" />
                           </a>
                         )}
+                        <a
+                          href={buildLeadWhatsAppShareUrl(lead)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Share Lead Details on WhatsApp"
+                          className="h-8 px-2.5 rounded-lg bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0] inline-flex items-center gap-1 font-bold text-[11px] transition-colors"
+                        >
+                          <Share2 className="w-3.5 h-3.5" /> Share WA
+                        </a>
                         <button
                           type="button"
                           onClick={() => setSelectedLead(lead)}

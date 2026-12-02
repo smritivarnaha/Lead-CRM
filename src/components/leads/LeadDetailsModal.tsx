@@ -18,8 +18,15 @@ import {
   Trash2,
   ExternalLink,
   CheckCircle2,
+  Share2,
+  Copy,
 } from "lucide-react";
 import { getDeduplicatedFields } from "@/lib/fieldDeduplication";
+import {
+  buildLeadWhatsAppShareUrl,
+  formatLeadShareMessage,
+  normalizeWhatsAppTargetPhone,
+} from "@/lib/leadShare";
 import {
   updateLeadStatus,
   updateLeadFollowup,
@@ -248,6 +255,19 @@ export function LeadDetailsModal({
   };
 
   const whatsappUrl = formatWhatsAppUrl(lead.phone, lead.fullName, lead.website?.name);
+  const shareOnWhatsAppUrl = buildLeadWhatsAppShareUrl(lead);
+  const clientAdminWhatsAppUrl = normalizeWhatsAppTargetPhone(lead.website?.adminPhone)
+    ? buildLeadWhatsAppShareUrl(lead, lead.website?.adminPhone)
+    : null;
+
+  const handleCopyWhatsAppCard = async () => {
+    try {
+      await navigator.clipboard.writeText(formatLeadShareMessage(lead));
+      toast.success("Lead details copied — ready to paste in WhatsApp!");
+    } catch {
+      toast.error("Could not copy to clipboard.");
+    }
+  };
 
   // Parse clean, deduplicated custom and technical fields from rawFields
   const { customFieldsOnly: customFields, technicalFields } = getDeduplicatedFields(lead.rawFields, {
@@ -417,6 +437,54 @@ export function LeadDetailsModal({
               )}
               <span>{isResendingEmail ? "Sending..." : emailAlertSent ? "Resend Alert" : "Send Alert"}</span>
             </button>
+          </div>
+
+          {/* Share Lead Details on WhatsApp (Forward to Client / Team / Group) */}
+          <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11.5px] font-bold text-[#14532D] flex items-center gap-1.5">
+                  <Share2 className="h-3.5 w-3.5 text-[#16A34A] shrink-0" />
+                  <span>Share This Lead on WhatsApp</span>
+                </p>
+                <p className="text-[10.5px] text-[#166534]/80 truncate">
+                  Forward full formatted lead card to client, doctor, or WhatsApp group
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyWhatsAppCard}
+                title="Copy formatted WhatsApp message"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10.5px] font-semibold transition-colors shrink-0 cursor-pointer"
+              >
+                <Copy className="h-3 w-3" />
+                <span>Copy</span>
+              </button>
+            </div>
+
+            <div className={`grid ${clientAdminWhatsAppUrl ? "grid-cols-2" : "grid-cols-1"} gap-2`}>
+              <a
+                href={shareOnWhatsAppUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] text-white text-[11.5px] font-bold transition-colors shadow-2xs"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                <span>Share on WhatsApp</span>
+              </a>
+              {clientAdminWhatsAppUrl && (
+                <a
+                  href={clientAdminWhatsAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`Send directly to client WhatsApp (${lead.website?.adminPhone})`}
+                  className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11.5px] font-bold transition-colors shadow-2xs"
+                >
+                  <MessageCircle className="h-3.5 w-3.5 text-[#16A34A]" />
+                  <span className="truncate">Send to Client WA</span>
+                </a>
+              )}
+            </div>
           </div>
 
           <section className="bg-slate-50/70 border border-[#E8E4F3] rounded-xl p-3">

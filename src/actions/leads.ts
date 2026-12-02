@@ -37,7 +37,7 @@ const LEAD_SELECT_FIELDS = {
   smsSent: true,
   pushSent: true,
   callNotes: true,
-  website: { select: { id: true, name: true, domain: true } },
+  website: { select: { id: true, name: true, domain: true, adminPhone: true } },
 };
 
 const getCachedLeads = unstable_cache(
