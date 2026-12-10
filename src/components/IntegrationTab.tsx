@@ -358,6 +358,19 @@ function onSheetChange(e) {
 (function() {
   var WEBHOOK_URL = "${origin}/api/webhook/receive/${resolvedEndpointId}";
   var PAGE_LOADED_AT = Date.now();
+  function getDeviceFp() {
+    try {
+      var uid = localStorage.getItem("rkvd_device_uid");
+      if (!uid) {
+        var raw = [screen.width, screen.height, screen.colorDepth, navigator.hardwareConcurrency || 0, navigator.language || "", Intl.DateTimeFormat().resolvedOptions().timeZone || ""].join("|");
+        var h = 2166136261;
+        for (var i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619); }
+        uid = "fp_" + (h >>> 0).toString(16) + "_" + Math.random().toString(36).slice(2, 8);
+        localStorage.setItem("rkvd_device_uid", uid);
+      }
+      return uid;
+    } catch (e) { return ""; }
+  }
   document.addEventListener("submit", function(e) {
     var form = e.target;
     if (!form || form.tagName !== "FORM") return;
@@ -367,6 +380,7 @@ function onSheetChange(e) {
         page_title: document.title,
         site_url: window.location.origin,
         _form_loaded_at: String(PAGE_LOADED_AT),
+        _device_fp: getDeviceFp(),
         form_name: form.getAttribute("name") || form.getAttribute("aria-label") || form.id || "Website Form"
       };
       var urlParams = new URLSearchParams(window.location.search);
@@ -381,6 +395,10 @@ function onSheetChange(e) {
         if (!val) return;
         if (el.name === "_honeypot" || el.name === "honeypot") {
           payload._honeypot = val;
+          return;
+        }
+        if (el.name === "g-recaptcha-response" || el.name === "cf-turnstile-response") {
+          payload[el.name] = val;
           return;
         }
         var labelEl = el.id ? form.querySelector('label[for="' + el.id + '"]') : null;

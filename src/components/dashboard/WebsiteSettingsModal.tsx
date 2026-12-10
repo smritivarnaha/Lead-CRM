@@ -12,24 +12,26 @@ import {
   Settings, 
   Layers, 
   ExternalLink,
-  Globe
+  Globe,
+  ShieldCheck
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import IntegrationTab from "@/components/IntegrationTab";
+import { SecurityCaptchaTab } from "@/components/dashboard/SecurityCaptchaTab";
 
 interface WebsiteSettingsModalProps {
   site: any;
   isOpen: boolean;
-  initialTab?: "general" | "admin_email" | "auto_reply" | "integration";
+  initialTab?: "general" | "admin_email" | "auto_reply" | "security" | "integration";
   onClose: () => void;
   onUpdate?: (updatedSite: any) => void;
 }
 
 export function WebsiteSettingsModal({ site, isOpen, initialTab = "general", onClose, onUpdate }: WebsiteSettingsModalProps) {
   const [currentSite, setCurrentSite] = useState<any>(site);
-  const [activeTab, setActiveTab] = useState<"general" | "admin_email" | "auto_reply" | "integration">(initialTab);
+  const [activeTab, setActiveTab] = useState<"general" | "admin_email" | "auto_reply" | "security" | "integration">(initialTab);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -267,6 +269,19 @@ export function WebsiteSettingsModal({ site, isOpen, initialTab = "general", onC
           >
             <Sparkles className="w-4 h-4 text-emerald-500" />
             <span>Customer Auto-Reply (Thank You Email)</span>
+          </button>
+
+          <button 
+            type="button"
+            onClick={() => setActiveTab("security")}
+            className={`flex items-center gap-2 pb-3 px-3 text-xs sm:text-sm font-semibold transition-colors border-b-2 cursor-pointer whitespace-nowrap ${
+              activeTab === "security" 
+                ? "border-indigo-600 text-indigo-700 font-bold" 
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4 text-rose-500" />
+            <span>Security &amp; CAPTCHA</span>
           </button>
 
           <button 
@@ -836,6 +851,14 @@ export function WebsiteSettingsModal({ site, isOpen, initialTab = "general", onC
                 </div>
               </div>
             </div>
+          )}
+
+          {activeTab === "security" && (
+            <SecurityCaptchaTab
+              site={currentSite}
+              saving={saving}
+              onSaveBatch={handleSaveBatch}
+            />
           )}
 
           {activeTab === "integration" && (

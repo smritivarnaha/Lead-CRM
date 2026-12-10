@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { getWebsites } from "@/actions/websites";
 import IntegrationTab from "@/components/IntegrationTab";
+import { SecurityCaptchaTab } from "@/components/dashboard/SecurityCaptchaTab";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
 
 export default function ClientSettingsPage() {
@@ -20,7 +21,7 @@ export default function ClientSettingsPage() {
   const [site, setSite] = useState<any>(initialFound);
   const [loading, setLoading] = useState(!initialFound);
   const [saving, setSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState<"general" | "admin_email" | "auto_reply" | "integration">("general");
+  const [activeTab, setActiveTab] = useState<"general" | "admin_email" | "auto_reply" | "security" | "integration">("general");
 
   const parseAdminAlertData = (siteData: any) => {
     let subject = `🔔 New Lead: {{name}} - {{company}}`;
@@ -202,6 +203,13 @@ export default function ClientSettingsPage() {
           >
             <Sparkles className="w-4 h-4 text-emerald-500" />
             Customer Auto-Reply (Thank You Email)
+          </button>
+          <button 
+            onClick={() => setActiveTab("security")}
+            className={`pb-3 text-sm font-semibold transition-colors border-b-2 flex items-center gap-1.5 cursor-pointer ${activeTab === "security" ? "border-indigo-600 text-indigo-700 font-bold" : "border-transparent text-slate-500 hover:text-slate-700"}`}
+          >
+            <ShieldCheck className="w-4 h-4 text-rose-500" />
+            Security &amp; CAPTCHA
           </button>
           <button 
             onClick={() => setActiveTab("integration")}
@@ -747,6 +755,8 @@ export default function ClientSettingsPage() {
               </div>
             </div>
           </div>
+        ) : activeTab === "security" ? (
+          <SecurityCaptchaTab site={site} saving={saving} onSaveBatch={handleSaveBatch} />
         ) : (
           <IntegrationTab site={site} />
         )}

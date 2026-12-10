@@ -15,6 +15,13 @@ import {
   escapeHtml,
   sanitizePlainHeader,
 } from "@/lib/spamProtection";
+import {
+  appendBlockedDeviceFingerprint,
+  isDeviceFingerprintBlocked,
+  isIpBlockedByRules,
+  parseWebsiteConfigJson,
+  verifyServerSideCaptcha,
+} from "@/lib/websiteSecurity";
 
 export const dynamic = "force-dynamic";
 
@@ -326,6 +333,57 @@ export async function POST(
         request.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
         request.headers.get("x-real-ip")
     );
+    const deviceFp = cleanStr(
+      body._device_fp || body.device_fp || body._client_uid || body.client_uid
+    );
+    const siteSecurityConfig = parseWebsiteConfigJson(existingSite.apiKey);
+
+    const recordBlockedDeviceFp = async () => {
+      if (!deviceFp) return;
+      const updatedJson = appendBlockedDeviceFingerprint(existingSite.apiKey, deviceFp);
+      if (updatedJson) {
+        existingSite.apiKey = updatedJson;
+        try {
+          await prisma.website.update({
+            where: { id: websiteId },
+            data: { apiKey: updatedJson },
+          });
+        } catch {}
+      }
+    };
+
+    // --- 1. Per-Website Blocked Device Fingerprint & Blocked IP / CIDR Subnet Shield ---
+    if (!isServerRelayIntegration) {
+      if (isDeviceFingerprintBlocked(deviceFp, siteSecurityConfig.blockedDeviceHashes)) {
+        console.warn(
+          `[WEBHOOK DEVICE BLOCKED] Blocked device fingerprint "${deviceFp}" on ${websiteId} (IP: ${ipAddress}).`
+        );
+        return buildSilentDropResponse(request, body, contentType);
+      }
+
+      const ipBlockCheck = isIpBlockedByRules(ipAddress, siteSecurityConfig.blockedIpsOrCidrs);
+      if (ipBlockCheck.blocked) {
+        console.warn(
+          `[WEBHOOK SUBNET/IP BLOCKED] IP ${ipAddress} matched rule "${ipBlockCheck.matchedRule}" on ${websiteId}.`
+        );
+        await recordBlockedDeviceFp();
+        return buildSilentDropResponse(request, body, contentType);
+      }
+
+      // --- 2. Optional Server-Side Google reCAPTCHA (v2/v3) & Cloudflare Turnstile Verification ---
+      const captchaCheck = await verifyServerSideCaptcha({
+        config: siteSecurityConfig,
+        body,
+        clientIp: ipAddress,
+        isServerRelayIntegration,
+      });
+      if (!captchaCheck.allowed) {
+        console.warn(
+          `[WEBHOOK CAPTCHA BLOCKED] Website: ${websiteId} | IP: ${ipAddress} | Reason: ${captchaCheck.reason}`
+        );
+        return buildSilentDropResponse(request, body, contentType);
+      }
+    }
 
     // --- DB-Backed IP Flood & Multi-Lead Form-Stuffing Shield (Serverless-Safe) ---
     // Protects direct HTML / JS form endpoints from automated floods AND human multi-name form stuffing.
@@ -378,6 +436,7 @@ export async function POST(
         console.warn(
           `[WEBHOOK IP STUFFING BLOCKED] IP ${ipAddress} submitted ${recent15mLeads.length} leads in 15m (${recentIpLeads.length} in 24h) for ${websiteId}. Silently dropping "${fullName}".`
         );
+        await recordBlockedDeviceFp();
         return buildSilentDropResponse(request, body, contentType);
       }
     }
@@ -446,6 +505,16 @@ export async function POST(
               },
             });
           } catch {}
+        } else if (
+          existingRepeatLead.createdAt < sixtySecondsAgo &&
+          (!trimmedNewMsg ||
+            ["appointment", "book appointment", "consultation"].includes(
+              trimmedNewMsg.toLowerCase()
+            ))
+        ) {
+          // Repeat fake-lead stuffer re-using old names/phones days later with generic "Appointment":
+          // automatically blacklist their hardware/browser device fingerprint!
+          await recordBlockedDeviceFp();
         }
 
         const redirectUrl = getSafeRedirectUrl(request, body, contentType);

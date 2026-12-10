@@ -4,6 +4,7 @@ import { revalidatePath, revalidateTag } from "next/cache";
 import prisma from "@/lib/prisma";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { parseRecipientEmails, sendLeadAdminAlertById } from "@/lib/adminAlertEmail";
+import { mergeWebsiteConfigJson, unpackWebsiteConfig } from "@/lib/websiteSecurity";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,7 @@ export async function POST(req: Request) {
       queryName,
       websiteId,
       deleteLeadIds,
+      securityUpdates,
       dryRun = false,
       overrideRecipients,
     } = body as {
@@ -49,9 +51,36 @@ export async function POST(req: Request) {
       queryName?: string;
       websiteId?: string;
       deleteLeadIds?: string[];
+      securityUpdates?: Record<string, any>;
       dryRun?: boolean;
       overrideRecipients?: string;
     };
+
+    if (websiteId && securityUpdates && typeof securityUpdates === "object") {
+      if (sessionUser?.role === "CLIENT" && sessionUser?.websiteId !== websiteId) {
+        return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
+      }
+      const currentSite = await prisma.website.findUnique({
+        where: { id: websiteId },
+        select: { apiKey: true },
+      });
+      if (!currentSite) {
+        return NextResponse.json({ success: false, error: "Website not found" }, { status: 404 });
+      }
+      const merged = mergeWebsiteConfigJson(currentSite.apiKey, securityUpdates);
+      const updated = await prisma.website.update({
+        where: { id: websiteId },
+        data: merged !== undefined ? { apiKey: merged } : {},
+      });
+      try {
+        (revalidateTag as any)("websites_list", { expire: 0 });
+        (revalidateTag as any)("websites_stats", { expire: 0 });
+      } catch {}
+      return NextResponse.json({
+        success: true,
+        website: unpackWebsiteConfig(updated),
+      });
+    }
 
     if (Array.isArray(deleteLeadIds) && deleteLeadIds.length > 0) {
       const clientFilter =

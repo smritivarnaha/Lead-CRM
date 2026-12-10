@@ -3,33 +3,12 @@
 import prisma from "@/lib/prisma";
 import { clerkClient } from "@clerk/nextjs/server";
 import { getAuthenticatedUser } from "@/lib/auth";
+import { unpackWebsiteConfig } from "@/lib/websiteSecurity";
 import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import { cache } from "react";
 
 function enrichWebsiteConfig(site: any) {
-  if (!site) return site;
-  const enriched = { ...site };
-  if (typeof site.apiKey === "string" && site.apiKey.trim().startsWith("{")) {
-    try {
-      const parsed = JSON.parse(site.apiKey);
-      if (parsed.subject || parsed.adminEmailSubject) {
-        enriched.adminEmailSubject = parsed.adminEmailSubject || parsed.subject;
-      }
-      if (parsed.notice || parsed.adminEmailSourceNote) {
-        enriched.adminEmailSourceNote = parsed.adminEmailSourceNote || parsed.notice;
-      }
-      if (parsed.message || parsed.adminEmailMessage) {
-        enriched.adminEmailMessage = parsed.adminEmailMessage || parsed.message;
-      }
-      if (parsed.cta || parsed.adminEmailCtaLabel) {
-        enriched.adminEmailCtaLabel = parsed.adminEmailCtaLabel || parsed.cta;
-      }
-      if (parsed.ctaUrl || parsed.adminEmailCtaUrl) {
-        enriched.adminEmailCtaUrl = parsed.adminEmailCtaUrl || parsed.ctaUrl;
-      }
-    } catch {}
-  }
-  return enriched;
+  return unpackWebsiteConfig(site);
 }
 
 const getCachedWebsitesList = unstable_cache(

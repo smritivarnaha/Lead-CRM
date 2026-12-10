@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { Bell, BellRing, BellOff, Smartphone, X, Link as LinkIcon, Download, Copy, Code2, Image as ImageIcon, Mail, Globe, CheckCircle2, Sparkles, Clock, Save, ShieldCheck, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import IntegrationTab from "@/components/IntegrationTab";
+import { SecurityCaptchaTab } from "@/components/dashboard/SecurityCaptchaTab";
 import { getWebsites } from "@/actions/websites";
 import { useUser } from "@clerk/nextjs";
 import { EMAIL_THEMES } from "@/lib/emailTemplates";
@@ -563,6 +564,12 @@ export default function SettingsPage() {
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${activeTab === "customer-reply" ? "bg-purple-600 text-white shadow-sm" : "bg-purple-50/60 text-purple-700 hover:bg-purple-100/70 border border-purple-200"}`}
             >
               Customer Auto-Reply
+            </button>
+            <button
+              onClick={() => setActiveTab("security")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${activeTab === "security" ? "bg-rose-600 text-white shadow-sm" : "bg-rose-50/60 text-rose-700 hover:bg-rose-100/70 border border-rose-200"}`}
+            >
+              Security &amp; CAPTCHA
             </button>
           </div>
         </div>
@@ -1593,6 +1600,17 @@ export default function SettingsPage() {
                 <p className="text-xs text-slate-500">Upload a logo/icon for your site. It will be used as the Status Bar icon for your push notifications.</p>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ─── SECURITY & CAPTCHA TAB ─── */}
+        {activeTab === "security" && clientWebsite && (
+          <div className="mb-6">
+            <SecurityCaptchaTab
+              site={clientWebsite}
+              saving={isSaving}
+              onSaveBatch={handleSaveWebsiteAutoReply}
+            />
           </div>
         )}
 
