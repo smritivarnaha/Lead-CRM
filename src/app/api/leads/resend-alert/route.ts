@@ -37,17 +37,66 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json().catch(() => ({}));
-    const { leadId, queryName, dryRun = false, overrideRecipients } = body as {
+    const {
+      leadId,
+      queryName,
+      websiteId,
+      deleteLeadIds,
+      dryRun = false,
+      overrideRecipients,
+    } = body as {
       leadId?: string;
       queryName?: string;
+      websiteId?: string;
+      deleteLeadIds?: string[];
       dryRun?: boolean;
       overrideRecipients?: string;
     };
 
+    if (Array.isArray(deleteLeadIds) && deleteLeadIds.length > 0) {
+      const clientFilter =
+        sessionUser?.role === "CLIENT" && sessionUser?.websiteId
+          ? { websiteId: sessionUser.websiteId }
+          : {};
+
+      const authorized = await prisma.lead.findMany({
+        where: {
+          id: { in: deleteLeadIds },
+          ...clientFilter,
+        },
+        select: { id: true },
+      });
+      const ids = authorized.map((l) => l.id);
+
+      let deletedCount = 0;
+      if (ids.length > 0) {
+        const [, , , deleted] = await prisma.$transaction([
+          prisma.note.deleteMany({ where: { leadId: { in: ids } } }),
+          prisma.emailRecipient.deleteMany({ where: { leadId: { in: ids } } }),
+          prisma.emailQueue.deleteMany({ where: { leadId: { in: ids } } }),
+          prisma.lead.deleteMany({ where: { id: { in: ids } } }),
+        ]);
+        deletedCount = deleted.count;
+
+        try {
+          (revalidateTag as any)("leads_cache", { expire: 0 });
+          (revalidateTag as any)("websites_stats", { expire: 0 });
+          (revalidateTag as any)("activity_cache", { expire: 0 });
+          revalidatePath("/", "layout");
+        } catch {}
+      }
+
+      return NextResponse.json({
+        success: true,
+        deletedCount,
+        deletedIds: ids,
+      });
+    }
+
     if (dryRun) {
-      if (!leadId && !queryName) {
+      if (!leadId && !queryName && !websiteId) {
         return NextResponse.json(
-          { success: false, error: "Provide leadId or queryName for dryRun lookup." },
+          { success: false, error: "Provide leadId, queryName, or websiteId for dryRun lookup." },
           { status: 400 }
         );
       }
@@ -55,6 +104,8 @@ export async function POST(req: Request) {
       const clientWebsiteFilter =
         sessionUser?.role === "CLIENT" && sessionUser?.websiteId
           ? { websiteId: sessionUser.websiteId }
+          : websiteId
+          ? { websiteId }
           : {};
 
       const matches = await prisma.lead.findMany({
@@ -62,10 +113,12 @@ export async function POST(req: Request) {
           ...clientWebsiteFilter,
           ...(leadId
             ? { id: leadId }
-            : { fullName: { contains: String(queryName).trim(), mode: "insensitive" } }),
+            : queryName
+            ? { fullName: { contains: String(queryName).trim(), mode: "insensitive" } }
+            : {}),
         },
         orderBy: { createdAt: "desc" },
-        take: 10,
+        take: 40,
         include: {
           website: {
             include: {
@@ -101,6 +154,7 @@ export async function POST(req: Request) {
           message: l.message,
           source: l.source,
           pageUrl: l.pageUrl,
+          ipAddress: l.ipAddress,
           createdAt: l.createdAt,
           emailSent: l.emailSent,
           smsSent: l.smsSent,

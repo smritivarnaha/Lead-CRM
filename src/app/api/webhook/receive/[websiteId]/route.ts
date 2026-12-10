@@ -8,6 +8,7 @@ import {
   flattenWebhookPayload,
   extractCanonicalLeadData,
   getDeduplicatedFields,
+  normalizePhoneDigits,
 } from "@/lib/fieldDeduplication";
 import {
   analyzeLeadForSpam,
@@ -326,8 +327,8 @@ export async function POST(
         request.headers.get("x-real-ip")
     );
 
-    // --- DB-Backed IP Flood Guard (Serverless-Safe Across Vercel Instances) ---
-    // Protects direct HTML / JS form endpoints from multi-request bursts per IP.
+    // --- DB-Backed IP Flood & Multi-Lead Form-Stuffing Shield (Serverless-Safe) ---
+    // Protects direct HTML / JS form endpoints from automated floods AND human multi-name form stuffing.
     if (
       !isServerRelayIntegration &&
       ipAddress &&
@@ -335,45 +336,117 @@ export async function POST(
       ipAddress !== "127.0.0.1" &&
       ipAddress !== "::1"
     ) {
-      const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
-      const recentIpLeadCount = await prisma.lead.count({
+      const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
+
+      const recentIpLeads = await prisma.lead.findMany({
         where: {
           websiteId,
           ipAddress,
-          createdAt: { gte: tenMinutesAgo },
+          createdAt: { gte: twentyFourHoursAgo },
+        },
+        select: {
+          id: true,
+          fullName: true,
+          phone: true,
+          message: true,
+          createdAt: true,
         },
       });
 
-      if (recentIpLeadCount >= 12) {
+      const recent15mLeads = recentIpLeads.filter((l) => l.createdAt >= fifteenMinutesAgo);
+      const isGenericPlaceholderMsg =
+        !message ||
+        ["appointment", "book appointment", "consultation", "test", "hi", "hello"].includes(
+          message.trim().toLowerCase()
+        );
+      const prevHadGenericMsg = recent15mLeads.some(
+        (l) =>
+          !l.message ||
+          ["appointment", "book appointment", "consultation", "test", "hi", "hello"].includes(
+            l.message.trim().toLowerCase()
+          )
+      );
+
+      // 1) Block if same IP already submitted >= 3 leads in 24h OR >= 2 leads in 15m
+      // 2) Block immediately on 2nd lead in 15m if submitting back-to-back generic "Appointment" leads with different names
+      if (
+        recentIpLeads.length >= 3 ||
+        recent15mLeads.length >= 2 ||
+        (recent15mLeads.length >= 1 && isGenericPlaceholderMsg && prevHadGenericMsg)
+      ) {
         console.warn(
-          `[WEBHOOK IP FLOOD BLOCKED] IP ${ipAddress} submitted ${recentIpLeadCount} leads in 10m for ${websiteId}. Dropping.`
+          `[WEBHOOK IP STUFFING BLOCKED] IP ${ipAddress} submitted ${recent15mLeads.length} leads in 15m (${recentIpLeads.length} in 24h) for ${websiteId}. Silently dropping "${fullName}".`
         );
         return buildSilentDropResponse(request, body, contentType);
       }
     }
 
-    // --- Duplicate Submission Debouncing (60-Second Double-Click Window) ---
-    // Debounces accidental double-clicks of the exact same person + phone/email within 60s,
-    // without blocking repeat QA test leads or family members sharing a phone number.
-    if (phone || email) {
-      const sixtySecondsAgo = new Date(Date.now() - 60 * 1000);
-      const duplicateLead = await prisma.lead.findFirst({
+    // --- 30-Day Repeat Lead Deduplication & Alert Shield ---
+    // Prevents repeat fake-lead stuffing (same phone, email, or full name + city within 30 days)
+    // from creating duplicate CRM rows or firing duplicate client Email/SMS/Push alerts.
+    const normalizedPhone10 = phone ? normalizePhoneDigits(phone) : "";
+    const cleanEmailLower = email ? email.trim().toLowerCase() : "";
+    const hasMultiWordName = fullName !== "Unknown" && fullName.trim().split(/\s+/).length >= 2;
+
+    const repeatMatchConditions: any[] = [];
+    if (normalizedPhone10.length >= 10) {
+      repeatMatchConditions.push({ phone: { contains: normalizedPhone10 } });
+    }
+    if (cleanEmailLower) {
+      repeatMatchConditions.push({ email: { equals: cleanEmailLower, mode: "insensitive" } });
+    }
+    if (hasMultiWordName && city) {
+      repeatMatchConditions.push({
+        AND: [
+          { fullName: { equals: fullName, mode: "insensitive" } },
+          { city: { equals: city, mode: "insensitive" } },
+        ],
+      });
+    }
+
+    if (repeatMatchConditions.length > 0) {
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const existingRepeatLead = await prisma.lead.findFirst({
         where: {
           websiteId,
-          createdAt: { gte: sixtySecondsAgo },
-          fullName: { equals: fullName, mode: "insensitive" },
-          OR: [
-            phone ? { phone } : undefined,
-            email ? { email } : undefined,
-          ].filter(Boolean) as any,
+          createdAt: { gte: thirtyDaysAgo },
+          OR: repeatMatchConditions,
         },
-        select: { id: true, fullName: true, createdAt: true },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, fullName: true, message: true, createdAt: true },
       });
 
-      if (duplicateLead) {
-        console.log(
-          `[WEBHOOK DEDUPLICATED] Ignored double-submit for website ${websiteId} (${fullName} / ${phone || email}) within 60s.`
+      if (existingRepeatLead) {
+        console.warn(
+          `[WEBHOOK 30D REPEAT DEDUPLICATED] Dropped repeat submission for website ${websiteId} (${fullName} / ${
+            phone || email
+          }) matching lead ${existingRepeatLead.id} from ${existingRepeatLead.createdAt.toISOString()}.`
         );
+
+        // If a genuine patient returns days later with a real, detailed new medical note (not generic "Appointment"),
+        // quietly log an internal note on their existing lead without creating a duplicate row or spamming client alerts.
+        const sixtySecondsAgo = new Date(Date.now() - 60 * 1000);
+        const trimmedNewMsg = (message || "").trim();
+        const isDetailedNewMedicalNote =
+          existingRepeatLead.createdAt < sixtySecondsAgo &&
+          trimmedNewMsg.length >= 15 &&
+          !["appointment", "book appointment", "consultation", "enquiry"].includes(
+            trimmedNewMsg.toLowerCase()
+          ) &&
+          trimmedNewMsg.toLowerCase() !== (existingRepeatLead.message || "").trim().toLowerCase();
+
+        if (isDetailedNewMedicalNote) {
+          try {
+            await prisma.note.create({
+              data: {
+                leadId: existingRepeatLead.id,
+                authorName: "System (Repeat Form Note)",
+                content: `Repeat form enquiry received: ${trimmedNewMsg}`,
+              },
+            });
+          } catch {}
+        }
 
         const redirectUrl = getSafeRedirectUrl(request, body, contentType);
         if (redirectUrl) {
@@ -383,8 +456,8 @@ export async function POST(
         return NextResponse.json(
           {
             success: true,
-            message: "Lead already received",
-            leadId: duplicateLead.id,
+            message: "Lead captured successfully",
+            leadId: existingRepeatLead.id,
             deduplicated: true,
           },
           { status: 200, headers: corsHeaders }

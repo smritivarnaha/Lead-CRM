@@ -308,8 +308,9 @@ function isGibberishCityValue(val: string): boolean {
 
   if (/<[^>]+>|https?:\/\/|www\./i.test(s)) return true;
 
-  // Allow valid 5-6 digit PIN/ZIP codes
+  // Allow valid 5-6 digit PIN/ZIP codes, but reject 1-4 digit or 7+ digit numeric probes (e.g. city: "1")
   if (/^\d{5,6}$/.test(s)) return false;
+  if (/^\d+$/.test(s)) return true;
 
   // Single continuous token (no spaces) mixing letters and digits (e.g. "lehge3", "73bgad", "cq4rx0")
   // Real cities never mix digits inside a single spaceless word.
@@ -447,6 +448,27 @@ export function analyzeLeadForSpam(
         isSpam: true,
         score: 100,
         reason: "Promotional spam text in Name field",
+      };
+    }
+    // Reject scanner probes like name: "1", name: "a", or purely numeric/symbol names
+    if (fullName.replace(/[^a-zA-Z\u0900-\u097F]/g, "").length < 2) {
+      return {
+        isSpam: true,
+        score: 100,
+        reason: `Invalid or single-character/numeric Name probe ("${fullName.slice(0, 20)}")`,
+      };
+    }
+  }
+
+  // Require at least a valid phone OR valid email when no meaningful message exists (blocks empty scanner probes)
+  if (!phone && !email && (!canonical.message || canonical.message.trim().length < 5)) {
+    const rawEmailAttempt = flatBody.email || flatBody.your_email || flatBody.patient_email;
+    const rawPhoneAttempt = flatBody.phone || flatBody.mobile || flatBody.phone_number;
+    if (rawEmailAttempt || rawPhoneAttempt || fullName === "Unknown") {
+      return {
+        isSpam: true,
+        score: 100,
+        reason: "Probe submission without a valid phone number or email address",
       };
     }
   }
