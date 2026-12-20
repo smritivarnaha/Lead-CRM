@@ -2,34 +2,55 @@
 
 import prisma from "@/lib/prisma";
 import { getAuthenticatedUser } from "@/lib/auth";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag, updateTag, unstable_cache } from "next/cache";
+import { cache } from "react";
 
-export async function getWorkspaces() {
-  try {
-    const user = await getAuthenticatedUser();
-    if (!user) return { success: false, error: "Unauthorized" };
-
+const getCachedWorkspaces = unstable_cache(
+  async () => {
     const workspaces = await prisma.workspace.findMany({
       include: {
         _count: {
           select: {
             websites: true,
             users: true,
-            leads: true
-          }
-        }
+            leads: true,
+          },
+        },
       },
       orderBy: {
-        createdAt: "desc"
-      }
+        createdAt: "desc",
+      },
     });
+    return JSON.parse(JSON.stringify(workspaces));
+  },
+  ["workspaces_list_cache"],
+  { revalidate: 60, tags: ["workspaces_cache"] }
+);
 
-    return { success: true, workspaces: JSON.parse(JSON.stringify(workspaces)) };
-  } catch (error) {
+function invalidateWorkspacesCache() {
+  try {
+    updateTag("workspaces_cache");
+  } catch {
+    try {
+      (revalidateTag as any)("workspaces_cache", { expire: 0 });
+    } catch {}
+  }
+  revalidatePath("/workspaces");
+}
+
+export const getWorkspaces = cache(async () => {
+  try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized" };
+
+    const workspaces = await getCachedWorkspaces();
+    return { success: true, workspaces };
+  } catch (error: any) {
+    if (error?.digest === "DYNAMIC_SERVER_USAGE") throw error;
     console.error("[GET_WORKSPACES_ERROR]", error);
     return { success: false, error: "Failed to fetch workspaces" };
   }
-}
+});
 
 export async function createWorkspace(name: string) {
   try {
@@ -42,11 +63,11 @@ export async function createWorkspace(name: string) {
 
     const newWorkspace = await prisma.workspace.create({
       data: {
-        name: name.trim()
-      }
+        name: name.trim(),
+      },
     });
 
-    revalidatePath("/workspaces");
+    invalidateWorkspacesCache();
     return { success: true, workspace: JSON.parse(JSON.stringify(newWorkspace)) };
   } catch (error) {
     console.error("[CREATE_WORKSPACE_ERROR]", error);
@@ -59,21 +80,19 @@ export async function deleteWorkspace(id: string) {
     const user = await getAuthenticatedUser();
     if (!user) return { success: false, error: "Unauthorized" };
 
-    // Simply delete related models to emulate cascade delete
-    await prisma.lead.deleteMany({ where: { workspaceId: id } });
-    await prisma.website.deleteMany({ where: { workspaceId: id } });
-    await prisma.user.deleteMany({ where: { workspaceId: id } });
-    await prisma.emailCampaign.deleteMany({ where: { workspaceId: id } });
-    await prisma.emailTemplate.deleteMany({ where: { workspaceId: id } });
-    await prisma.emailAutomation.deleteMany({ where: { workspaceId: id } });
-    await prisma.emailQueue.deleteMany({ where: { workspaceId: id } });
-    await prisma.smsTemplate.deleteMany({ where: { workspaceId: id } });
+    await prisma.$transaction([
+      prisma.lead.deleteMany({ where: { workspaceId: id } }),
+      prisma.website.deleteMany({ where: { workspaceId: id } }),
+      prisma.user.deleteMany({ where: { workspaceId: id } }),
+      prisma.emailCampaign.deleteMany({ where: { workspaceId: id } }),
+      prisma.emailTemplate.deleteMany({ where: { workspaceId: id } }),
+      prisma.emailAutomation.deleteMany({ where: { workspaceId: id } }),
+      prisma.emailQueue.deleteMany({ where: { workspaceId: id } }),
+      prisma.smsTemplate.deleteMany({ where: { workspaceId: id } }),
+      prisma.workspace.delete({ where: { id } }),
+    ]);
 
-    await prisma.workspace.delete({
-      where: { id }
-    });
-
-    revalidatePath("/workspaces");
+    invalidateWorkspacesCache();
     return { success: true };
   } catch (error) {
     console.error("[DELETE_WORKSPACE_ERROR]", error);

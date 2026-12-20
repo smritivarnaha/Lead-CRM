@@ -1,5 +1,15 @@
 import { getDeduplicatedFields } from "@/lib/fieldDeduplication";
 
+const IST_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+
 export interface ShareableLead {
   id?: string;
   fullName?: string | null;
@@ -87,15 +97,7 @@ export function formatLeadShareMessage(lead: ShareableLead): string {
     try {
       const dt = new Date(lead.createdAt);
       if (!Number.isNaN(dt.getTime())) {
-        const formatted = dt.toLocaleString("en-IN", {
-          timeZone: "Asia/Kolkata",
-          day: "2-digit",
-          month: "short",
-          year: "numeric",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: true,
-        });
+        const formatted = IST_DATE_TIME_FORMATTER.format(dt);
         lines.push(`🕒 *Received:* ${formatted} IST`);
       }
     } catch {}

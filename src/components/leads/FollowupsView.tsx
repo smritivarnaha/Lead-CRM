@@ -124,8 +124,10 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
     setLeads((prev) => prev.filter((l) => l.id !== leadId));
     setSelectedLeadIds((prev) => prev.filter((id) => id !== leadId));
     toast.success(`Lead marked as ${STAGE_STYLE[terminalStatus]?.label}`);
-    await updateLeadStatus(leadId, terminalStatus);
-    router.refresh();
+    const res = await updateLeadStatus(leadId, terminalStatus);
+    if (!res.success) {
+      toast.error(res.error || "Failed to update lead status.");
+    }
   };
 
   const allVisibleSelected =
@@ -161,7 +163,6 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
         setSelectedLeadIds((prev) => prev.filter((id) => id !== lead.id));
         setSelectedLead((prev: any) => (prev && prev.id === lead.id ? null : prev));
         toast.success("Lead deleted permanently.");
-        router.refresh();
       } else {
         toast.error(res.error || "Failed to delete lead.");
       }
@@ -189,7 +190,6 @@ export function FollowupsView({ initialLeads }: { initialLeads: any[] }) {
         setSelectedLead((prev: any) => (prev && deletedSet.has(prev.id) ? null : prev));
         setSelectedLeadIds([]);
         toast.success(`Successfully deleted ${count} lead${count === 1 ? "" : "s"}.`);
-        router.refresh();
       } else {
         toast.error(res.error || "Failed to delete leads.");
       }

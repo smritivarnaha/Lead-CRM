@@ -518,7 +518,7 @@ function LiveTimer({ createdAt, status, nowMs }: { createdAt: string; status: st
   return (
     <div className="flex flex-col">
       <span className="text-slate-700 font-bold text-[11px] leading-tight flex items-center gap-1.5">
-        <Clock className="w-3.5 h-3.5 text-amber-500 animate-pulse" />
+        <Clock className="w-3.5 h-3.5 text-amber-500" />
         {timeText}
       </span>
       <span className="text-[9px] text-slate-400 uppercase tracking-wider mt-0.5 ml-5">since received</span>
@@ -588,6 +588,8 @@ export function PipelineView({
   const [rowHeight, setRowHeight] = useState<"compact" | "standard" | "comfortable">("standard");
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [purgingSpam, setPurgingSpam] = useState(false);
+  const [visibleCount, setVisibleCount] = useState<number>(60);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   // Read ?q= and ?stage= URL params on mount
   useEffect(() => {
@@ -694,7 +696,6 @@ export function PipelineView({
       if (res.success) {
         removeLeadLocally(lead.id);
         toast.success("Lead deleted permanently.");
-        router.refresh();
       } else {
         toast.error(res.error || "Failed to delete lead.");
       }
@@ -723,7 +724,6 @@ export function PipelineView({
         setCallLogLead((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
         setSelectedLeadIds(new Set());
         toast.success(`Successfully deleted ${count} lead${count === 1 ? "" : "s"}.`);
-        router.refresh();
       } else {
         toast.error(res.error || "Failed to delete leads.");
       }
@@ -732,19 +732,41 @@ export function PipelineView({
     }
   };
 
+  // Precompute per-lead search strings and spam detection once when leads array changes
+  const leadIndex = useMemo(() => {
+    const searchMap = new Map<string, string>();
+    const spamIdSet = new Set<string>();
+
+    for (const lead of leads) {
+      searchMap.set(
+        lead.id,
+        [lead.fullName, lead.phone, lead.email, lead.source, lead.website?.name]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+      );
+      if (isExistingLeadSpam(lead)) {
+        spamIdSet.add(lead.id);
+      }
+    }
+
+    return { searchMap, spamIdSet };
+  }, [leads]);
+
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const targetSite = selectedWebsiteTab !== "all" ? selectedWebsiteTab.toLowerCase() : null;
+
     return leads.filter((lead) => {
       // 1. Website / Project Tab Filter
-      if (selectedWebsiteTab !== "all") {
+      if (targetSite) {
         const leadSiteId = lead.website?.id || (lead as any).websiteId;
         const leadSiteName = lead.website?.name?.toLowerCase();
-        const target = selectedWebsiteTab.toLowerCase();
 
         const isMatch =
-          (leadSiteId && leadSiteId.toLowerCase() === target) ||
-          (leadSiteName && leadSiteName === target) ||
-          (lead.website?.name && lead.website.name.toLowerCase().includes(target));
+          (leadSiteId && leadSiteId.toLowerCase() === targetSite) ||
+          (leadSiteName && leadSiteName === targetSite) ||
+          (leadSiteName && leadSiteName.includes(targetSite));
 
         if (!isMatch) return false;
       }
@@ -756,28 +778,46 @@ export function PipelineView({
         if (lead.status !== statusFilter) return false;
       }
 
-      // 3. Real-time Search Filter
+      // 3. Instant pre-indexed Search Filter
       if (q) {
-        const hay = [
-          lead.fullName,
-          lead.phone,
-          lead.email,
-          lead.source,
-          lead.website?.name,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
+        const hay = leadIndex.searchMap.get(lead.id) || "";
         if (!hay.includes(q)) return false;
       }
 
       return true;
     });
-  }, [leads, selectedWebsiteTab, statusFilter, searchQuery]);
+  }, [leads, leadIndex, selectedWebsiteTab, statusFilter, searchQuery]);
+
+  // Reset rendered window on tab/filter/search change so tab switches stay <15ms
+  useEffect(() => {
+    setVisibleCount(60);
+  }, [selectedWebsiteTab, statusFilter, searchQuery]);
+
+  const visibleLeads = useMemo(
+    () => filteredLeads.slice(0, visibleCount),
+    [filteredLeads, visibleCount]
+  );
+
+  // Auto-expand visible rows smoothly as user scrolls near bottom
+  useEffect(() => {
+    const node = loadMoreRef.current;
+    if (!node || visibleCount >= filteredLeads.length) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + 60, filteredLeads.length));
+        }
+      },
+      { rootMargin: "320px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visibleCount, filteredLeads.length]);
 
   const detectedSpamLeads = useMemo(
-    () => filteredLeads.filter((lead) => isExistingLeadSpam(lead)),
-    [filteredLeads]
+    () => filteredLeads.filter((lead) => leadIndex.spamIdSet.has(lead.id)),
+    [filteredLeads, leadIndex]
   );
 
   const handlePurgeSpam = async () => {
@@ -809,7 +849,6 @@ export function PipelineView({
           toast.success(
             `Purged ${res.count} spam/bot lead${res.count === 1 ? "" : "s"} permanently.`
           );
-          router.refresh();
         } else {
           toast.info("No spam or bot leads found.");
         }
@@ -1455,7 +1494,7 @@ export function PipelineView({
                       </td>
                     </tr>
                   ) : (
-                    filteredLeads.map((lead) => {
+                    visibleLeads.map((lead) => {
                       const stage = STAGE_STYLE[lead.status] || STAGE_STYLE.NEW;
                       const colors = ["#FEE2E2", "#FEF3C7", "#D1FAE5", "#DBEAFE", "#EDE9FE"];
                       const char = (lead.fullName || "?").charAt(0).toUpperCase();
@@ -1624,15 +1663,20 @@ export function PipelineView({
                                   <MessageCircle className="h-3.5 w-3.5" />
                                 </div>
                               )}
-                              <a
-                                href={buildLeadWhatsAppShareUrl(lead)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="w-7 h-7 rounded-lg bg-white border border-[#E8E4F3] hover:bg-[#F0FDF4] hover:border-[#25D366] hover:text-[#16A34A] flex items-center justify-center transition-all text-[#6B7280] shadow-sm"
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  window.open(
+                                    buildLeadWhatsAppShareUrl(lead),
+                                    "_blank",
+                                    "noopener,noreferrer"
+                                  )
+                                }
+                                className="w-7 h-7 rounded-lg bg-white border border-[#E8E4F3] hover:bg-[#F0FDF4] hover:border-[#25D366] hover:text-[#16A34A] flex items-center justify-center transition-all text-[#6B7280] shadow-sm cursor-pointer"
                                 title="Share Lead on WhatsApp"
                               >
                                 <Share2 className="h-3.5 w-3.5" />
-                              </a>
+                              </button>
                               {lead.email ? (
                                 <a
                                   href={`mailto:${lead.email}`}
@@ -1679,7 +1723,7 @@ export function PipelineView({
               ) : filteredLeads.length === 0 ? (
                 <div className="text-center py-12 text-[#9CA3AF] text-sm">No leads found.</div>
               ) : (
-                filteredLeads.map((lead) => {
+                visibleLeads.map((lead) => {
                   const stage = STAGE_STYLE[lead.status] || STAGE_STYLE.NEW;
                   const colors = ["#FEE2E2", "#FEF3C7", "#D1FAE5", "#DBEAFE", "#EDE9FE"];
                   const char = (lead.fullName || "?").charAt(0).toUpperCase();
@@ -1797,20 +1841,53 @@ export function PipelineView({
                           </div>
                         )}
                       </div>
-                      <a
-                        href={buildLeadWhatsAppShareUrl(lead)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-center gap-1.5 py-2 bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-lg text-[#15803D] text-[11.5px] font-bold transition-colors"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          window.open(
+                            buildLeadWhatsAppShareUrl(lead),
+                            "_blank",
+                            "noopener,noreferrer"
+                          )
+                        }
+                        className="flex items-center justify-center gap-1.5 py-2 bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-lg text-[#15803D] text-[11.5px] font-bold transition-colors cursor-pointer"
                       >
                         <Share2 className="h-3.5 w-3.5" /> Share Lead on WhatsApp
-                      </a>
+                      </button>
                     </div>
                   );
                 })
               )}
               <div className="h-20 w-full flex-shrink-0"></div>
             </div>
+
+            {filteredLeads.length > visibleCount && (
+              <div
+                ref={loadMoreRef}
+                className="flex flex-wrap items-center justify-center gap-3 py-4 px-4 bg-[#FAF9FE] border-t border-[#E8E4F3] text-xs text-slate-500"
+              >
+                <span>
+                  Showing <strong className="text-slate-800">{visibleLeads.length}</strong> of{" "}
+                  <strong className="text-slate-800">{filteredLeads.length}</strong> leads
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleCount((prev) => Math.min(prev + 60, filteredLeads.length))
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-white border border-[#DDD6FE] text-[#7C3AED] font-semibold hover:bg-[#F3F0FF] transition-colors cursor-pointer"
+                >
+                  Load 60 More
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(filteredLeads.length)}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  Show All ({filteredLeads.length})
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

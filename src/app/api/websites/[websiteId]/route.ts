@@ -24,7 +24,12 @@ export async function PATCH(
 
     const data: any = {};
     if (body.name !== undefined) data.name = body.name;
-    if (body.logoUrl !== undefined) data.logoUrl = body.logoUrl;
+    if (
+      body.logoUrl !== undefined &&
+      !(typeof body.logoUrl === "string" && body.logoUrl.startsWith("/api/settings/client-badge"))
+    ) {
+      data.logoUrl = body.logoUrl;
+    }
     if (body.adminPhone !== undefined) data.adminPhone = body.adminPhone;
     if (body.adminEmail !== undefined) data.adminEmail = body.adminEmail;
     if (body.smsAlertsEnabled !== undefined) data.smsAlertsEnabled = body.smsAlertsEnabled;

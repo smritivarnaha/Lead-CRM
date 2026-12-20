@@ -30,13 +30,16 @@ export function ContactsView({ initialLeads }: { initialLeads: any[] }) {
     setLeads(initialLeads);
   }, [initialLeads]);
 
-  // Deduplicate leads into unique contacts (grouped by normalized phone or email)
-  const contacts = useMemo(() => {
+  // 1. Deduplicate leads into unique contacts once per [leads, activeWebsiteId]
+  const groupedContacts = useMemo(() => {
     const scopedLeads = activeWebsiteId
       ? leads.filter((l) => l.websiteId === activeWebsiteId)
       : leads;
 
-    const map = new Map<string, { lead: any; inquiryCount: number; leadIds: string[] }>();
+    const map = new Map<
+      string,
+      { lead: any; inquiryCount: number; leadIds: string[]; searchHay: string }
+    >();
 
     for (const lead of scopedLeads) {
       const phoneKey = lead.phone ? lead.phone.replace(/\D/g, "").slice(-10) : "";
@@ -48,27 +51,29 @@ export function ContactsView({ initialLeads }: { initialLeads: any[] }) {
         existing.inquiryCount += 1;
         existing.leadIds.push(lead.id);
       } else {
-        map.set(key, { lead, inquiryCount: 1, leadIds: [lead.id] });
+        const searchHay = [
+          lead.fullName,
+          lead.phone,
+          lead.email,
+          lead.city,
+          lead.website?.name,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        map.set(key, { lead, inquiryCount: 1, leadIds: [lead.id], searchHay });
       }
     }
 
-    let list = Array.from(map.values());
+    return Array.from(map.values());
+  }, [leads, activeWebsiteId]);
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(({ lead }) => {
-        return (
-          (lead.fullName && lead.fullName.toLowerCase().includes(q)) ||
-          (lead.phone && lead.phone.toLowerCase().includes(q)) ||
-          (lead.email && lead.email.toLowerCase().includes(q)) ||
-          (lead.city && lead.city.toLowerCase().includes(q)) ||
-          (lead.website?.name && lead.website.name.toLowerCase().includes(q))
-        );
-      });
-    }
-
-    return list;
-  }, [leads, activeWebsiteId, searchQuery]);
+  // 2. Instant O(N) substring filter on prebuilt searchHay
+  const contacts = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return groupedContacts;
+    return groupedContacts.filter((item) => item.searchHay.includes(q));
+  }, [groupedContacts, searchQuery]);
 
   const activeSiteName = activeWebsiteId
     ? websites.find((w) => w.id === activeWebsiteId)?.name
@@ -88,7 +93,6 @@ export function ContactsView({ initialLeads }: { initialLeads: any[] }) {
         setLeads((prev) => prev.filter((l) => !deletedSet.has(l.id)));
         setSelectedLead((prev: any) => (prev && deletedSet.has(prev.id) ? null : prev));
         toast.success("Contact deleted permanently.");
-        router.refresh();
       } else {
         toast.error(res.error || "Failed to delete contact.");
       }
@@ -261,15 +265,20 @@ export function ContactsView({ initialLeads }: { initialLeads: any[] }) {
                             <Mail className="w-3.5 h-3.5" />
                           </a>
                         )}
-                        <a
-                          href={buildLeadWhatsAppShareUrl(lead)}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            window.open(
+                              buildLeadWhatsAppShareUrl(lead),
+                              "_blank",
+                              "noopener,noreferrer"
+                            )
+                          }
                           title="Share Lead Details on WhatsApp"
-                          className="h-8 px-2.5 rounded-lg bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0] inline-flex items-center gap-1 font-bold text-[11px] transition-colors"
+                          className="h-8 px-2.5 rounded-lg bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] border border-[#BBF7D0] inline-flex items-center gap-1 font-bold text-[11px] transition-colors cursor-pointer"
                         >
                           <Share2 className="w-3.5 h-3.5" /> Share WA
-                        </a>
+                        </button>
                         <button
                           type="button"
                           onClick={() => setSelectedLead(lead)}

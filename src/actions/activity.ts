@@ -26,28 +26,50 @@ const getCachedActivityLog = unstable_cache(
         where: whereClause,
         orderBy: { createdAt: "desc" },
         take: 30,
-        include: {
+        select: {
+          id: true,
+          fullName: true,
+          source: true,
+          createdAt: true,
+          websiteId: true,
+          email: true,
+          phone: true,
+          score: true,
+          priority: true,
+          temperature: true,
+          smsSent: true,
+          pushSent: true,
           website: {
-            select: { name: true }
-          }
-        }
+            select: { name: true },
+          },
+        },
       }),
       prisma.note.findMany({
-        where: isClient && websiteId ? {
-          lead: { websiteId }
-        } : {},
+        where:
+          isClient && websiteId
+            ? {
+                lead: { websiteId },
+              }
+            : {},
         orderBy: { createdAt: "desc" },
         take: 30,
-        include: {
+        select: {
+          id: true,
+          authorName: true,
+          content: true,
+          createdAt: true,
+          leadId: true,
           lead: {
-            include: {
+            select: {
+              fullName: true,
+              websiteId: true,
               website: {
-                select: { name: true }
-              }
-            }
-          }
-        }
-      })
+                select: { name: true },
+              },
+            },
+          },
+        },
+      }),
     ]);
 
     const activities: ActivityItem[] = [];
@@ -130,7 +152,8 @@ export const getActivityLog = cache(async () => {
     const activities = await getCachedActivityLog(isClient, user.websiteId || null);
 
     return { success: true, activities };
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.digest === "DYNAMIC_SERVER_USAGE") throw error;
     console.error("[GET_ACTIVITY_LOG_ERROR]", error);
     return { success: false, error: "Failed to load activity logs" };
   }

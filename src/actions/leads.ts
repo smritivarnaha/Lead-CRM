@@ -65,10 +65,12 @@ function invalidateLeadCaches() {
     }
   }
   try {
-    revalidatePath("/", "layout");
     revalidatePath("/leads");
     revalidatePath("/contacts");
     revalidatePath("/followups");
+    revalidatePath("/analytics");
+    revalidatePath("/activity");
+    revalidatePath("/integrations");
     revalidatePath("/");
   } catch {}
 }

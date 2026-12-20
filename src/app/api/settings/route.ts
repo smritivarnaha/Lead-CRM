@@ -1,15 +1,25 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { revalidateTag, updateTag, unstable_cache } from "next/cache";
 
 export const dynamic = 'force-dynamic';
 
 const WORKSPACE_ID = "mock_workspace_id"; // Single tenant for now
 
-export async function GET() {
-  try {
-    const workspace = await prisma.workspace.findUnique({
+const getCachedWorkspaceSettings = unstable_cache(
+  async () => {
+    const ws = await prisma.workspace.findUnique({
       where: { id: WORKSPACE_ID },
     });
+    return ws ? JSON.parse(JSON.stringify(ws)) : null;
+  },
+  ["workspace_settings_singleton"],
+  { revalidate: 60, tags: ["workspace_settings"] }
+);
+
+export async function GET() {
+  try {
+    const workspace = await getCachedWorkspaceSettings();
 
     if (!workspace) {
       return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
@@ -59,6 +69,14 @@ export async function POST(req: Request) {
       where: { id: WORKSPACE_ID },
       data: dataToUpdate,
     });
+
+    try {
+      updateTag("workspace_settings");
+    } catch {
+      try {
+        (revalidateTag as any)("workspace_settings", { expire: 0 });
+      } catch {}
+    }
 
     return NextResponse.json({ success: true, settings: updatedWorkspace }, { status: 200 });
   } catch (error) {

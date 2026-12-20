@@ -202,6 +202,7 @@ export function DashboardClient({ initialWebsites, role, userWebsiteId }: Dashbo
             </button>
             <Link
               href="/leads"
+              prefetch={true}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-xs transition-all"
             >
               <Users className="w-3.5 h-3.5" />
@@ -295,6 +296,7 @@ export function DashboardClient({ initialWebsites, role, userWebsiteId }: Dashbo
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <Link
             href="/leads"
+            prefetch={true}
             className="bg-white border border-slate-200/80 hover:border-indigo-200 rounded-2xl p-4 shadow-2xs transition-all flex items-center justify-between"
           >
             <div>

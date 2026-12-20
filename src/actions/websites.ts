@@ -8,7 +8,21 @@ import { revalidatePath, revalidateTag, unstable_cache } from "next/cache";
 import { cache } from "react";
 
 function enrichWebsiteConfig(site: any) {
-  return unpackWebsiteConfig(site);
+  const unpacked = unpackWebsiteConfig(site);
+  if (
+    unpacked &&
+    typeof unpacked.logoUrl === "string" &&
+    unpacked.logoUrl.startsWith("data:image/")
+  ) {
+    const updatedAtMs = unpacked.updatedAt ? new Date(unpacked.updatedAt).getTime() : 0;
+    return {
+      ...unpacked,
+      logoUrl: `/api/settings/client-badge?siteId=${encodeURIComponent(unpacked.id)}${
+        updatedAtMs ? `&v=${updatedAtMs}` : ""
+      }`,
+    };
+  }
+  return unpacked;
 }
 
 const getCachedWebsitesList = unstable_cache(
@@ -351,9 +365,6 @@ const getCachedIntegrationsData = unstable_cache(
         take: 300,
         select: {
           id: true,
-          fullName: true,
-          email: true,
-          phone: true,
           source: true,
           createdAt: true,
           websiteId: true,
@@ -383,7 +394,8 @@ export const getIntegrationsData = cache(async () => {
       websites: data.websites,
       leads: data.leads,
     };
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.digest === "DYNAMIC_SERVER_USAGE") throw error;
     console.error("Error fetching integrations data:", error);
     return { success: false, error: "Failed to fetch integrations data" };
   }

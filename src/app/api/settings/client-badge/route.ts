@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 
-export const dynamic = 'force-dynamic';
-
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -41,7 +39,7 @@ export async function GET(request: Request) {
       return new NextResponse(buffer, {
         headers: {
           'Content-Type': mimeType,
-          'Cache-Control': 'public, max-age=86400'
+          'Cache-Control': 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800'
         }
       });
     }

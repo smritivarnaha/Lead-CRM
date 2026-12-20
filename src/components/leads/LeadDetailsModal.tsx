@@ -155,7 +155,6 @@ export function LeadDetailsModal({
         toast.success("Lead deleted permanently.");
         onDelete?.(lead.id);
         onClose();
-        router.refresh();
       } else {
         toast.error(res.error || "Failed to delete lead.");
       }
@@ -176,7 +175,6 @@ export function LeadDetailsModal({
         toast.success(
           `Lead alert sent to ${(res.recipients || []).join(", ") || "configured client email(s)"}`
         );
-        router.refresh();
       } else {
         toast.error(res.error || "Failed to resend lead alert email.");
       }
