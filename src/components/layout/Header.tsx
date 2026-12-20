@@ -39,11 +39,11 @@ const navItems = [
   { name: "Team",            href: "/settings/team", icon: Users },
 ];
 
-export function Header() {
+export function Header({ initialRole }: { initialRole?: string }) {
   const pathname = usePathname();
   const { user } = useUser();
   const { websites, activeWebsiteId, setActiveWebsiteId } = useActiveProfile();
-  const role = user?.publicMetadata?.role as string | undefined;
+  const role = initialRole || (user?.publicMetadata?.role as string | undefined);
   const isClient = role === "CLIENT";
   const isSuperAdmin = role === "SUPER_ADMIN" || !role;
   

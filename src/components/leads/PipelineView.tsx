@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useMemo } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   getLeads,
@@ -13,9 +14,19 @@ import {
 } from "@/actions/leads";
 import { isExistingLeadSpam } from "@/lib/spamProtection";
 import { getWebsitesList } from "@/actions/websites";
-import { LeadDetailsModal } from "@/components/leads/LeadDetailsModal";
-import { CallLogModal } from "@/components/leads/CallLogModal";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
+
+const LeadDetailsModal = dynamic(
+  () => import("@/components/leads/LeadDetailsModal").then((m) => m.LeadDetailsModal),
+  { ssr: false }
+);
+const CallLogModal = dynamic(
+  () => import("@/components/leads/CallLogModal").then((m) => m.CallLogModal),
+  { ssr: false }
+);
+const KanbanBoard = dynamic(() => import("./KanbanBoard").then((m) => m.KanbanBoard), {
+  ssr: false,
+});
 import {
   Filter,
   ChevronDown,
@@ -42,7 +53,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { buildLeadWhatsAppShareUrl } from "@/lib/leadShare";
-import { KanbanBoard } from "./KanbanBoard";
 
 const DATE_FORMATTER = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const TIME_FORMATTER = new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit" });
@@ -745,7 +755,11 @@ export function PipelineView({
           .join(" ")
           .toLowerCase()
       );
-      if (isExistingLeadSpam(lead)) {
+      const isSpam =
+        typeof (lead as any)._isSpam === "boolean"
+          ? (lead as any)._isSpam
+          : isExistingLeadSpam(lead);
+      if (isSpam) {
         spamIdSet.add(lead.id);
       }
     }

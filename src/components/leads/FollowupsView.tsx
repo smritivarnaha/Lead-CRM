@@ -5,9 +5,14 @@ import { useRouter } from "next/navigation";
 import { format, formatDistanceToNow, addHours, isPast } from "date-fns";
 import { Clock, ChevronDown, Phone, Mail, CheckCircle2, ArrowRight, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
+import dynamic from "next/dynamic";
 import { updateLeadFollowup, updateLeadStatus, deleteLead, bulkDeleteLeads } from "@/actions/leads";
-import { LeadDetailsModal } from "./LeadDetailsModal";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
+
+const LeadDetailsModal = dynamic(
+  () => import("./LeadDetailsModal").then((m) => m.LeadDetailsModal),
+  { ssr: false }
+);
 
 const STAGE_STYLE: Record<string, any> = {
   NEW:         { label: "New Lead",         ring: "border-blue-500",   fill: "bg-transparent", text: "text-blue-500" },

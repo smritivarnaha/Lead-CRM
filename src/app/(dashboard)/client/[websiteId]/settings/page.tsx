@@ -1,15 +1,20 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
 import { X, Save, ArrowLeft, Image as ImageIcon, Smartphone, Mail, PhoneCall, Clock, CheckCircle2, Sparkles, Send, ExternalLink, ShieldCheck, Globe } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { getWebsites } from "@/actions/websites";
-import IntegrationTab from "@/components/IntegrationTab";
-import { SecurityCaptchaTab } from "@/components/dashboard/SecurityCaptchaTab";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
+
+const IntegrationTab = dynamic(() => import("@/components/IntegrationTab"), { ssr: false });
+const SecurityCaptchaTab = dynamic(
+  () => import("@/components/dashboard/SecurityCaptchaTab").then((m) => m.SecurityCaptchaTab),
+  { ssr: false }
+);
 
 export default function ClientSettingsPage() {
   const params = useParams();
@@ -51,20 +56,23 @@ export default function ClientSettingsPage() {
     return { subject, notice, message, cta };
   };
 
-  const [adminSubject, setAdminSubject] = useState<string>("🔔 New Lead: {{name}} - {{company}}");
-  const [adminNotice, setAdminNotice] = useState<string>("This verified lead was received from your website {{company}} via Rankved Healthcare Martech.");
-  const [adminMessage, setAdminMessage] = useState<string>("You have received a new hot lead on {{company}}!\n\nReview the contact details below and connect immediately.");
-  const [adminCta, setAdminCta] = useState<string>("Open Lead in CRM");
+  const initialAlerts = parseAdminAlertData(initialFound);
+  const [adminSubject, setAdminSubject] = useState<string>(initialAlerts.subject);
+  const [adminNotice, setAdminNotice] = useState<string>(initialAlerts.notice);
+  const [adminMessage, setAdminMessage] = useState<string>(initialAlerts.message);
+  const [adminCta, setAdminCta] = useState<string>(initialAlerts.cta);
 
   useEffect(() => {
-    if (initialFound) {
-      setSite(initialFound);
-      const alertData = parseAdminAlertData(initialFound);
+    const foundInContext = contextWebsites.find((w: any) => w.id === websiteId) || null;
+    if (foundInContext) {
+      setSite(foundInContext);
+      const alertData = parseAdminAlertData(foundInContext);
       setAdminSubject(alertData.subject);
       setAdminNotice(alertData.notice);
       setAdminMessage(alertData.message);
       setAdminCta(alertData.cta);
       setLoading(false);
+      return;
     }
     getWebsites().then(res => {
       if (res.success && res.websites) {
@@ -80,7 +88,7 @@ export default function ClientSettingsPage() {
       }
       setLoading(false);
     });
-  }, [websiteId]);
+  }, [websiteId, contextWebsites]);
 
   const handleSave = async (field: string, value: any) => {
     setSaving(true);
@@ -94,6 +102,9 @@ export default function ClientSettingsPage() {
       if (data.success) {
         toast.success("Settings saved successfully.");
         setSite(data.website);
+        setWebsites((prev: any[]) =>
+          prev.map((w: any) => (w.id === websiteId ? { ...w, ...data.website } : w))
+        );
       } else {
         toast.error("Failed to update.");
       }
@@ -116,6 +127,9 @@ export default function ClientSettingsPage() {
       if (data.success) {
         toast.success("Settings saved successfully.");
         setSite(data.website);
+        setWebsites((prev: any[]) =>
+          prev.map((w: any) => (w.id === websiteId ? { ...w, ...data.website } : w))
+        );
       } else {
         toast.error("Failed to update.");
       }

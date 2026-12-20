@@ -1,21 +1,9 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { revalidateTag, updateTag, unstable_cache } from "next/cache";
+import { revalidateTag, updateTag } from "next/cache";
+import { getCachedWorkspaceSettings, WORKSPACE_ID } from "@/lib/workspaceSettings";
 
-export const dynamic = 'force-dynamic';
-
-const WORKSPACE_ID = "mock_workspace_id"; // Single tenant for now
-
-const getCachedWorkspaceSettings = unstable_cache(
-  async () => {
-    const ws = await prisma.workspace.findUnique({
-      where: { id: WORKSPACE_ID },
-    });
-    return ws ? JSON.parse(JSON.stringify(ws)) : null;
-  },
-  ["workspace_settings_singleton"],
-  { revalidate: 60, tags: ["workspace_settings"] }
-);
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
@@ -35,17 +23,16 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    
-    // Only allow updating specific fields
+
     const allowedFields = [
-      "pushTitleTemplate", 
-      "pushBodyTemplate", 
+      "pushTitleTemplate",
+      "pushBodyTemplate",
       "pushIconUrl",
       "pushBadgeUrl",
       "pushCtaLabel",
       "pushCtaUrl",
-      "smsAutoReplyEnabled", 
-      "fast2smsApiKey", 
+      "smsAutoReplyEnabled",
+      "fast2smsApiKey",
       "smsTemplate",
       "adminPhone",
       "emailAlertsEnabled",
@@ -55,7 +42,7 @@ export async function POST(req: Request) {
       "emailApiKey",
       "fromEmailAddress",
       "fromEmailName",
-      "emailDesignTheme"
+      "emailDesignTheme",
     ];
 
     const dataToUpdate: any = {};

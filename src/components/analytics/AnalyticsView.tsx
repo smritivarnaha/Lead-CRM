@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { getLeads } from "@/actions/leads";
+import { getAnalyticsLeads } from "@/actions/leads";
 import { useUser } from "@clerk/nextjs";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
 import {
@@ -61,7 +61,7 @@ export function AnalyticsView({ initialLeads }: { initialLeads: any[] }) {
   const fetchData = async () => {
     setRefreshing(true);
     try {
-      const leadRes = await getLeads();
+      const leadRes = await getAnalyticsLeads();
       if (leadRes.success && leadRes.leads) {
         setAllLeads(leadRes.leads);
       }

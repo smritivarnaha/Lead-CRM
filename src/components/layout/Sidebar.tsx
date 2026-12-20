@@ -62,14 +62,14 @@ const SECTIONS: { key: NavItem["section"]; label: string }[] = [
   { key: "setup",     label: "Setup & Admin" },
 ];
 
-export function Sidebar() {
+export function Sidebar({ initialRole }: { initialRole?: string }) {
   const pathname = usePathname();
   const router = useRouter();
   const { user } = useUser();
   const [searchQuery, setSearchQuery] = useState("");
   const [isGuideOpen, setIsGuideOpen] = useState(false);
 
-  const role = user?.publicMetadata?.role as string | undefined;
+  const role = initialRole || (user?.publicMetadata?.role as string | undefined);
   const isClient = role === "CLIENT";
   const isSuperAdmin = role === "SUPER_ADMIN" || !role;
 

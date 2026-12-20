@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
+import { revalidateTag } from "next/cache";
 import { createClient } from "@supabase/supabase-js";
 import prisma from "@/lib/prisma";
 import { sendPushToAll } from "@/lib/push";
@@ -602,6 +603,22 @@ export async function POST(
       }
     }
 
+    // Strip bulky one-time CAPTCHA response tokens (~2KB each) before persisting rawFields
+    const sanitizedRawBody: Record<string, any> = { ...body };
+    for (const tokenKey of [
+      "g-recaptcha-response",
+      "g_recaptcha_response",
+      "cf-turnstile-response",
+      "cf_turnstile_response",
+      "h-captcha-response",
+      "h_captcha_response",
+      "captchaToken",
+      "recaptchaToken",
+      "turnstileToken",
+    ]) {
+      delete sanitizedRawBody[tokenKey];
+    }
+
     // Save lead to database with flattened & normalized rawFields
     const newLead = await prisma.lead.create({
       data: {
@@ -621,7 +638,7 @@ export async function POST(
         pageUrl,
         pageTitle,
         ipAddress,
-        rawFields: JSON.stringify(body),
+        rawFields: JSON.stringify(sanitizedRawBody),
         status: "NEW",
         priority: "NORMAL",
         temperature: "WARM",
@@ -631,333 +648,337 @@ export async function POST(
       },
     });
 
-    const leadPayload = JSON.parse(JSON.stringify(newLead));
-    leadPayload.websiteName = existingSite.name;
-
-    let smsSent = false;
-    let pushSent = false;
-
-    // Fetch Workspace settings to check for SMS and Push configs
-    const workspace = await prisma.workspace.findUnique({
-      where: { id: WORKSPACE_ID },
-    });
-
-    // Handle SMS Admin Alerts via Fast2SMS
-    const targetPhone = existingSite.adminPhone || workspace?.adminPhone;
-    const smsPromise = (async () => {
-      if (existingSite.smsAlertsEnabled !== false && workspace?.fast2smsApiKey && targetPhone) {
-        try {
-          const allFieldsText = allDeduplicatedFields
-            .map((f) => `${f.label}: ${f.value}`)
-            .join("\n");
-
-          const smsTemplate = workspace.smsTemplate || "🔥 New Lead: {{name}}\n\n{{all_fields}}";
-          let smsMessage = smsTemplate
-            .replace(/{{name}}/g, fullName)
-            .replace(/{{source}}/g, source || "Website");
-
-          if (smsMessage.includes("{{all_fields}}")) {
-            smsMessage = smsMessage.replace(/{{all_fields}}/g, allFieldsText || "No additional fields");
-          } else if (allFieldsText) {
-            smsMessage += `\n\n${allFieldsText}`;
-          }
-
-          const cleanPhone = targetPhone.replace(/\D/g, "").slice(-10);
-
-          if (cleanPhone.length === 10) {
-            const smsRes = await fetch("https://www.fast2sms.com/dev/bulkV2", {
-              method: "POST",
-              headers: {
-                authorization: workspace.fast2smsApiKey,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                route: "q",
-                message: smsMessage,
-                language: "english",
-                flash: 0,
-                numbers: cleanPhone,
-              }),
-            });
-
-            const smsData = await smsRes.json();
-            if (smsData.return === true) {
-              smsSent = true;
-            }
-          } else {
-            console.warn("[SMS] Invalid Indian phone number length:", cleanPhone);
-          }
-        } catch (smsErr) {
-          console.error("[SMS ERROR]", smsErr);
-        }
-      }
-    })();
-
-    // Handle Email Admin Alerts (All user inputs strictly HTML-escaped)
-    let emailAlertSent = false;
-    const emailPromise = (async () => {
-      const dispatchRes = await dispatchAdminAlertEmail({
-        lead: newLead,
-        website: existingSite,
-        workspace,
-        ignoreEnabledFlag: false,
-      });
-      if (dispatchRes.success) {
-        emailAlertSent = true;
-      }
-    })();
-
-    // Broadcast via Supabase Realtime to dashboard
-    const realtimePromise = (async () => {
-      try {
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-        const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-        const supabase = createClient(supabaseUrl, supabaseAnonKey);
-        await Promise.all([
-          supabase.channel(`website-${websiteId}`).send({
-            type: "broadcast",
-            event: "new-lead",
-            payload: leadPayload,
-          }),
-          supabase.channel("leads-channel").send({
-            type: "broadcast",
-            event: "new-lead",
-            payload: leadPayload,
-          }),
-        ]);
-      } catch (realtimeErr) {
-        console.warn("[WEBHOOK] Realtime broadcast failed (non-critical):", realtimeErr);
-      }
-    })();
-
-    // Fire push notification to all subscribed team members
-    let pushStatus = { success: false, count: 0 };
-    const pushPromise = (async () => {
-      const siteName = existingSite.name || "Website";
-      const contactLine = [fullName !== "Unknown" ? fullName : null, phone, email]
-        .filter(Boolean)
-        .join(" · ");
-
-      try {
-        const baseUrl = new URL(request.url).origin;
-        const pushTitle = sanitizePlainHeader(
-          workspace?.pushTitleTemplate
-            ? workspace.pushTitleTemplate.replace(/{{name}}/g, fullName)
-            : `🔔 New Lead — ${siteName}`,
-          100
-        );
-
-        const pushBody = sanitizePlainHeader(
-          workspace?.pushBodyTemplate
-            ? workspace.pushBodyTemplate.replace(/{{name}}/g, fullName)
-            : contactLine || "A new lead just arrived.",
-          180
-        );
-
-        const clientBadgeUrl = existingSite.logoUrl || workspace?.pushBadgeUrl;
-
-        const defaultActionUrl = `/client/${websiteId}?leadId=${newLead.id}`;
-        let resolvedActionUrl = defaultActionUrl;
-
-        if (workspace?.pushCtaUrl && workspace.pushCtaUrl.trim() !== "") {
-          let customUrl = workspace.pushCtaUrl
-            .replace(/\[websiteId\]/g, websiteId)
-            .replace(/\{\{websiteId\}\}/g, websiteId)
-            .replace(/\[leadId\]/g, newLead.id)
-            .replace(/\{\{leadId\}\}/g, newLead.id);
-
-          if (customUrl.startsWith("/")) {
-            if (!customUrl.includes("leadId=")) {
-              customUrl += (customUrl.includes("?") ? "&" : "?") + `leadId=${newLead.id}`;
-            }
-          }
-          resolvedActionUrl = customUrl;
-        }
-
-        pushStatus = await sendPushToAll({
-          title: pushTitle,
-          body: pushBody,
-          url: resolvedActionUrl,
-          icon: workspace?.pushIconUrl?.startsWith("data:")
-            ? `${baseUrl}/api/settings/icon?t=${Date.now()}`
-            : workspace?.pushIconUrl?.startsWith("http")
-            ? workspace.pushIconUrl
-            : `${baseUrl}${workspace?.pushIconUrl || "/icon-192.png"}`,
-          badge: clientBadgeUrl?.startsWith("data:")
-            ? `${baseUrl}/api/settings/client-badge?siteId=${websiteId}&t=${Date.now()}`
-            : clientBadgeUrl?.startsWith("http")
-            ? clientBadgeUrl
-            : `${baseUrl}${clientBadgeUrl || "/badge-72x72.png"}`,
-          actions: [
-            { action: "view", title: workspace?.pushCtaLabel || "View Lead", url: resolvedActionUrl },
-            { action: "dismiss", title: "Dismiss" },
-          ],
-          data: {
-            leadId: newLead.id,
-          },
-        });
-
-        // Broadcast the push delivery status to the dashboard
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-        const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-        const supabase = createClient(supabaseUrl, supabaseAnonKey);
-        await supabase.channel("leads-channel").send({
-          type: "broadcast",
-          event: "push-status",
-          payload: { success: pushStatus.success, count: pushStatus.count, leadId: newLead.id },
-        });
-        if (pushStatus.success) {
-          pushSent = true;
-        }
-      } catch (err) {
-        console.warn("[PUSH] Non-critical push error:", err);
-      }
-    })();
-
-    // Fire auto-responders based on global rules
-    const autoResponderPromise = processEmailAutomations(newLead, "NEW_LEAD");
-
-    // Handle Customer / Patient Confirmation Email (Auto-Responder)
-    // Hardened: skips suspicious scores AND strictly HTML-escapes every interpolated field
-    // so bots can NEVER hijack this auto-responder as a spam/phishing relay.
-    const customerAutoReplyPromise = (async () => {
-      if (
-        email &&
-        existingSite.customerAutoReplyEnabled &&
-        workspace?.emailApiKey &&
-        spamCheck.score < 25
-      ) {
-        try {
-          const siteName = existingSite.name || "Our Team";
-          const safeSiteNameHtml = escapeHtml(siteName);
-          const safeCustomerNamePlain =
-            fullName !== "Unknown" ? sanitizePlainHeader(fullName, 60) : "Valued Customer";
-          const safeCustomerNameHtml = escapeHtml(safeCustomerNamePlain);
-
-          const fromStr = `${sanitizePlainHeader(siteName, 80)} <${
-            workspace.fromEmailAddress || "alerts@rankved.com"
-          }>`;
-
-          const rawSubject =
-            existingSite.customerEmailSubject ||
-            `Thank you for contacting ${siteName} — We received your details!`;
-          const subject = sanitizePlainHeader(
-            rawSubject
-              .replace(/{{name}}/g, fullName !== "Unknown" ? safeCustomerNamePlain : "there")
-              .replace(/{{company}}/g, siteName)
-              .replace(/{{website}}/g, siteName),
-            160
-          );
-
-          const rawMessage =
-            existingSite.customerEmailMessage ||
-            `Dear ${safeCustomerNamePlain},\n\nThank you for reaching out to ${siteName}. We have successfully received your enquiry.\n\nOur specialized team is reviewing your information and will contact you shortly.`;
-
-          const interpolatedPlainMessage = rawMessage
-            .replace(/{{name}}/g, safeCustomerNamePlain)
-            .replace(/{{company}}/g, siteName)
-            .replace(/{{website}}/g, siteName);
-
-          const messageHtml = escapeHtml(interpolatedPlainMessage).replace(/\n/g, "<br />");
-
-          const workingHours = escapeHtml(
-            existingSite.customerWorkingHours || "Mon - Sat: 9:00 AM - 7:00 PM"
-          );
-
-          const customerEmailHtml = `
-            <!DOCTYPE html>
-            <html>
-              <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-              <body style="margin: 0; padding: 20px; background-color: #f9fafb; font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
-                <div style="max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e5e7eb; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.04);">
-                  <div style="background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%); padding: 28px 24px; text-align: center;">
-                    <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.5px;">${safeSiteNameHtml}</h1>
-                    <p style="color: #e9d5ff; margin: 6px 0 0; font-size: 13px;">Details Received · We Will Contact You Soon</p>
-                  </div>
-                  <div style="padding: 32px 24px; color: #374151; font-size: 15px; line-height: 1.6;">
-                    <div style="margin-bottom: 24px;">${messageHtml}</div>
-
-                    <div style="margin: 24px 0; padding: 18px; background: #f9fafb; border-radius: 8px; border: 1px solid #f3f4f6;">
-                      <h4 style="margin: 0 0 10px; font-size: 12px; text-transform: uppercase; color: #6b7280; font-weight: 700; letter-spacing: 0.05em;">Summary of Your Submission:</h4>
-                      <div style="font-size: 13.5px; color: #4b5563; line-height: 1.6;">
-                        <div>• <strong>Name:</strong> ${safeCustomerNameHtml}</div>
-                        ${phone ? `<div>• <strong>Phone:</strong> ${escapeHtml(phone)}</div>` : ""}
-                        ${city ? `<div>• <strong>Location:</strong> ${escapeHtml(city)}</div>` : ""}
-                        <div>• <strong>Status:</strong> <span style="color: #10b981; font-weight: 600;">Received &amp; In Queue</span></div>
-                        <div>• <strong>Date Received:</strong> ${new Date().toLocaleDateString("en-US", {
-                          month: "short",
-                          day: "numeric",
-                          year: "numeric",
-                        })}</div>
-                      </div>
-                    </div>
-
-                    <div style="padding: 12px 16px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; font-size: 12.5px; color: #166534; display: flex; align-items: center; justify-content: space-between;">
-                      <span>🕒 <strong>Response Window:</strong> Our team will get back to you during working hours (${workingHours}).</span>
-                    </div>
-                  </div>
-                  <div style="background: #fdfdfd; padding: 16px 24px; border-top: 1px solid #f3f4f6; text-align: center; font-size: 12px; color: #9ca3af;">
-                    This is an automated confirmation sent by ${safeSiteNameHtml}. You do not need to reply to this email.
-                  </div>
-                </div>
-              </body>
-            </html>
-          `;
-
-          await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${workspace.emailApiKey.trim()}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              from: fromStr,
-              to: [email],
-              subject: subject,
-              html: customerEmailHtml,
-            }),
-          });
-        } catch (autoErr) {
-          console.warn("[CUSTOMER AUTO-REPLY ERROR]", autoErr);
-        }
-      }
-    })();
-
-    // Run all external notifications concurrently to drastically reduce webhook response latency
-    await Promise.allSettled([
-      smsPromise,
-      emailPromise,
-      realtimePromise,
-      pushPromise,
-      customerAutoReplyPromise,
-      autoResponderPromise,
-    ]);
-
-    // Update the Lead in the database with the notification statuses
-    if (smsSent || pushSent || emailAlertSent) {
-      await prisma.lead.update({
-        where: { id: newLead.id },
-        data: {
-          emailSent: emailAlertSent,
-          smsSent,
-          pushSent,
-        },
-      });
-      // Update payload for the UI broadcast
-      leadPayload.emailSent = emailAlertSent;
-      leadPayload.smsSent = smsSent;
-      leadPayload.pushSent = pushSent;
-    }
-
-    console.log(`[WEBHOOK SUCCESS] Lead saved: ${newLead.id} for website: ${websiteId}`);
-
     try {
-      const { revalidateTag, revalidatePath } = await import("next/cache");
       (revalidateTag as any)("leads_cache", { expire: 0 });
       (revalidateTag as any)("websites_stats", { expire: 0 });
       (revalidateTag as any)("activity_cache", { expire: 0 });
-      revalidatePath("/", "layout");
     } catch {}
+
+    const requestOrigin = new URL(request.url).origin;
+    const leadPayload = JSON.parse(JSON.stringify(newLead));
+    leadPayload.websiteName = existingSite.name;
+
+    // Dispatch all external notifications (SMS, Email, Realtime, Web Push, Auto-Reply) asynchronously
+    // after returning the fast HTTP response so form submissions return in ~80ms instead of 3-4s.
+    after(async () => {
+      try {
+        let smsSent = false;
+        let pushSent = false;
+        let emailAlertSent = false;
+
+        const workspace = await prisma.workspace.findUnique({
+          where: { id: WORKSPACE_ID },
+        });
+
+        const targetPhone = existingSite.adminPhone || workspace?.adminPhone;
+        const smsPromise = (async () => {
+          if (existingSite.smsAlertsEnabled !== false && workspace?.fast2smsApiKey && targetPhone) {
+            try {
+              const allFieldsText = allDeduplicatedFields
+                .map((f) => `${f.label}: ${f.value}`)
+                .join("\n");
+
+              const smsTemplate = workspace.smsTemplate || "🔥 New Lead: {{name}}\n\n{{all_fields}}";
+              let smsMessage = smsTemplate
+                .replace(/{{name}}/g, fullName)
+                .replace(/{{source}}/g, source || "Website");
+
+              if (smsMessage.includes("{{all_fields}}")) {
+                smsMessage = smsMessage.replace(
+                  /{{all_fields}}/g,
+                  allFieldsText || "No additional fields"
+                );
+              } else if (allFieldsText) {
+                smsMessage += `\n\n${allFieldsText}`;
+              }
+
+              const cleanPhone = targetPhone.replace(/\D/g, "").slice(-10);
+
+              if (cleanPhone.length === 10) {
+                const smsRes = await fetch("https://www.fast2sms.com/dev/bulkV2", {
+                  method: "POST",
+                  headers: {
+                    authorization: workspace.fast2smsApiKey,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify({
+                    route: "q",
+                    message: smsMessage,
+                    language: "english",
+                    flash: 0,
+                    numbers: cleanPhone,
+                  }),
+                });
+
+                const smsData = await smsRes.json();
+                if (smsData.return === true) {
+                  smsSent = true;
+                }
+              } else {
+                console.warn("[SMS] Invalid Indian phone number length:", cleanPhone);
+              }
+            } catch (smsErr) {
+              console.error("[SMS ERROR]", smsErr);
+            }
+          }
+        })();
+
+        const emailPromise = (async () => {
+          const dispatchRes = await dispatchAdminAlertEmail({
+            lead: newLead,
+            website: existingSite,
+            workspace,
+            ignoreEnabledFlag: false,
+          });
+          if (dispatchRes.success) {
+            emailAlertSent = true;
+          }
+        })();
+
+        const realtimePromise = (async () => {
+          try {
+            const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+            const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+            const supabase = createClient(supabaseUrl, supabaseAnonKey);
+            await Promise.all([
+              supabase.channel(`website-${websiteId}`).send({
+                type: "broadcast",
+                event: "new-lead",
+                payload: leadPayload,
+              }),
+              supabase.channel("leads-channel").send({
+                type: "broadcast",
+                event: "new-lead",
+                payload: leadPayload,
+              }),
+            ]);
+          } catch (realtimeErr) {
+            console.warn("[WEBHOOK] Realtime broadcast failed (non-critical):", realtimeErr);
+          }
+        })();
+
+        const pushPromise = (async () => {
+          const siteName = existingSite.name || "Website";
+          const contactLine = [fullName !== "Unknown" ? fullName : null, phone, email]
+            .filter(Boolean)
+            .join(" · ");
+
+          try {
+            const pushTitle = sanitizePlainHeader(
+              workspace?.pushTitleTemplate
+                ? workspace.pushTitleTemplate.replace(/{{name}}/g, fullName)
+                : `🔔 New Lead — ${siteName}`,
+              100
+            );
+
+            const pushBody = sanitizePlainHeader(
+              workspace?.pushBodyTemplate
+                ? workspace.pushBodyTemplate.replace(/{{name}}/g, fullName)
+                : contactLine || "A new lead just arrived.",
+              180
+            );
+
+            const clientBadgeUrl = existingSite.logoUrl || workspace?.pushBadgeUrl;
+
+            const defaultActionUrl = `/client/${websiteId}?leadId=${newLead.id}`;
+            let resolvedActionUrl = defaultActionUrl;
+
+            if (workspace?.pushCtaUrl && workspace.pushCtaUrl.trim() !== "") {
+              let customUrl = workspace.pushCtaUrl
+                .replace(/\[websiteId\]/g, websiteId)
+                .replace(/\{\{websiteId\}\}/g, websiteId)
+                .replace(/\[leadId\]/g, newLead.id)
+                .replace(/\{\{leadId\}\}/g, newLead.id);
+
+              if (customUrl.startsWith("/")) {
+                if (!customUrl.includes("leadId=")) {
+                  customUrl += (customUrl.includes("?") ? "&" : "?") + `leadId=${newLead.id}`;
+                }
+              }
+              resolvedActionUrl = customUrl;
+            }
+
+            const pushStatus = await sendPushToAll({
+              title: pushTitle,
+              body: pushBody,
+              url: resolvedActionUrl,
+              icon: workspace?.pushIconUrl?.startsWith("data:")
+                ? `${requestOrigin}/api/settings/icon?t=${Date.now()}`
+                : workspace?.pushIconUrl?.startsWith("http")
+                ? workspace.pushIconUrl
+                : `${requestOrigin}${workspace?.pushIconUrl || "/icon-192.png"}`,
+              badge: clientBadgeUrl?.startsWith("data:")
+                ? `${requestOrigin}/api/settings/client-badge?siteId=${websiteId}&t=${Date.now()}`
+                : clientBadgeUrl?.startsWith("http")
+                ? clientBadgeUrl
+                : `${requestOrigin}${clientBadgeUrl || "/badge-72x72.png"}`,
+              actions: [
+                {
+                  action: "view",
+                  title: workspace?.pushCtaLabel || "View Lead",
+                  url: resolvedActionUrl,
+                },
+                { action: "dismiss", title: "Dismiss" },
+              ],
+              data: {
+                leadId: newLead.id,
+              },
+            });
+
+            const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+            const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+            const supabase = createClient(supabaseUrl, supabaseAnonKey);
+            await supabase.channel("leads-channel").send({
+              type: "broadcast",
+              event: "push-status",
+              payload: {
+                success: pushStatus.success,
+                count: pushStatus.count,
+                leadId: newLead.id,
+              },
+            });
+            if (pushStatus.success) {
+              pushSent = true;
+            }
+          } catch (err) {
+            console.warn("[PUSH] Non-critical push error:", err);
+          }
+        })();
+
+        const autoResponderPromise = processEmailAutomations(newLead, "NEW_LEAD");
+
+        const customerAutoReplyPromise = (async () => {
+          if (
+            email &&
+            existingSite.customerAutoReplyEnabled &&
+            workspace?.emailApiKey &&
+            spamCheck.score < 25
+          ) {
+            try {
+              const siteName = existingSite.name || "Our Team";
+              const safeSiteNameHtml = escapeHtml(siteName);
+              const safeCustomerNamePlain =
+                fullName !== "Unknown" ? sanitizePlainHeader(fullName, 60) : "Valued Customer";
+              const safeCustomerNameHtml = escapeHtml(safeCustomerNamePlain);
+
+              const fromStr = `${sanitizePlainHeader(siteName, 80)} <${
+                workspace.fromEmailAddress || "alerts@rankved.com"
+              }>`;
+
+              const rawSubject =
+                existingSite.customerEmailSubject ||
+                `Thank you for contacting ${siteName} — We received your details!`;
+              const subject = sanitizePlainHeader(
+                rawSubject
+                  .replace(/{{name}}/g, fullName !== "Unknown" ? safeCustomerNamePlain : "there")
+                  .replace(/{{company}}/g, siteName)
+                  .replace(/{{website}}/g, siteName),
+                160
+              );
+
+              const rawMessage =
+                existingSite.customerEmailMessage ||
+                `Dear ${safeCustomerNamePlain},\n\nThank you for reaching out to ${siteName}. We have successfully received your enquiry.\n\nOur specialized team is reviewing your information and will contact you shortly.`;
+
+              const interpolatedPlainMessage = rawMessage
+                .replace(/{{name}}/g, safeCustomerNamePlain)
+                .replace(/{{company}}/g, siteName)
+                .replace(/{{website}}/g, siteName);
+
+              const messageHtml = escapeHtml(interpolatedPlainMessage).replace(/\n/g, "<br />");
+
+              const workingHours = escapeHtml(
+                existingSite.customerWorkingHours || "Mon - Sat: 9:00 AM - 7:00 PM"
+              );
+
+              const customerEmailHtml = `
+                <!DOCTYPE html>
+                <html>
+                  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+                  <body style="margin: 0; padding: 20px; background-color: #f9fafb; font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
+                    <div style="max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e5e7eb; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.04);">
+                      <div style="background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%); padding: 28px 24px; text-align: center;">
+                        <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.5px;">${safeSiteNameHtml}</h1>
+                        <p style="color: #e9d5ff; margin: 6px 0 0; font-size: 13px;">Details Received · We Will Contact You Soon</p>
+                      </div>
+                      <div style="padding: 32px 24px; color: #374151; font-size: 15px; line-height: 1.6;">
+                        <div style="margin-bottom: 24px;">${messageHtml}</div>
+
+                        <div style="margin: 24px 0; padding: 18px; background: #f9fafb; border-radius: 8px; border: 1px solid #f3f4f6;">
+                          <h4 style="margin: 0 0 10px; font-size: 12px; text-transform: uppercase; color: #6b7280; font-weight: 700; letter-spacing: 0.05em;">Summary of Your Submission:</h4>
+                          <div style="font-size: 13.5px; color: #4b5563; line-height: 1.6;">
+                            <div>• <strong>Name:</strong> ${safeCustomerNameHtml}</div>
+                            ${phone ? `<div>• <strong>Phone:</strong> ${escapeHtml(phone)}</div>` : ""}
+                            ${city ? `<div>• <strong>Location:</strong> ${escapeHtml(city)}</div>` : ""}
+                            <div>• <strong>Status:</strong> <span style="color: #10b981; font-weight: 600;">Received &amp; In Queue</span></div>
+                            <div>• <strong>Date Received:</strong> ${new Date().toLocaleDateString("en-US", {
+                              month: "short",
+                              day: "numeric",
+                              year: "numeric",
+                            })}</div>
+                          </div>
+                        </div>
+
+                        <div style="padding: 12px 16px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; font-size: 12.5px; color: #166534; display: flex; align-items: center; justify-content: space-between;">
+                          <span>🕒 <strong>Response Window:</strong> Our team will get back to you during working hours (${workingHours}).</span>
+                        </div>
+                      </div>
+                      <div style="background: #fdfdfd; padding: 16px 24px; border-top: 1px solid #f3f4f6; text-align: center; font-size: 12px; color: #9ca3af;">
+                        This is an automated confirmation sent by ${safeSiteNameHtml}. You do not need to reply to this email.
+                      </div>
+                    </div>
+                  </body>
+                </html>
+              `;
+
+              await fetch("https://api.resend.com/emails", {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${workspace.emailApiKey.trim()}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  from: fromStr,
+                  to: [email],
+                  subject: subject,
+                  html: customerEmailHtml,
+                }),
+              });
+            } catch (autoErr) {
+              console.warn("[CUSTOMER AUTO-REPLY ERROR]", autoErr);
+            }
+          }
+        })();
+
+        await Promise.allSettled([
+          smsPromise,
+          emailPromise,
+          realtimePromise,
+          pushPromise,
+          customerAutoReplyPromise,
+          autoResponderPromise,
+        ]);
+
+        if (smsSent || pushSent || emailAlertSent) {
+          await prisma.lead.update({
+            where: { id: newLead.id },
+            data: {
+              emailSent: emailAlertSent,
+              smsSent,
+              pushSent,
+            },
+          });
+          try {
+            (revalidateTag as any)("leads_cache", { expire: 0 });
+            (revalidateTag as any)("activity_cache", { expire: 0 });
+          } catch {}
+        }
+      } catch (bgErr) {
+        console.error("[WEBHOOK AFTER DISPATCH ERROR]", bgErr);
+      }
+    });
+
+    console.log(`[WEBHOOK SUCCESS] Lead saved: ${newLead.id} for website: ${websiteId}`);
 
     const redirectUrl = getSafeRedirectUrl(request, body, contentType);
     if (redirectUrl) {

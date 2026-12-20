@@ -1,12 +1,14 @@
 import { EmailCampaignsView } from "@/components/email/EmailCampaignsView";
-import { getLeads } from "@/actions/leads";
+import { getEmailLeads } from "@/actions/leads";
+import { getCachedEmailCampaigns } from "@/lib/emailCampaigns";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
 export default async function EmailCampaignsPage() {
-  const [user, res] = await Promise.all([
+  const [user, res, initialCampaigns] = await Promise.all([
     getAuthenticatedUser(),
-    getLeads(),
+    getEmailLeads(),
+    getCachedEmailCampaigns(),
   ]);
 
   if (!user) {
@@ -15,5 +17,10 @@ export default async function EmailCampaignsPage() {
 
   const leads = res.success && res.leads ? res.leads : [];
 
-  return <EmailCampaignsView initialLeads={leads} />;
+  return (
+    <EmailCampaignsView
+      initialLeads={leads}
+      initialCampaigns={initialCampaigns || []}
+    />
+  );
 }

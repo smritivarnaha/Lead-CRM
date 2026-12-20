@@ -26,8 +26,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 
+import dynamic from "next/dynamic";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
-import { WebsiteSettingsModal } from "./WebsiteSettingsModal";
+
+const WebsiteSettingsModal = dynamic(
+  () => import("./WebsiteSettingsModal").then((m) => m.WebsiteSettingsModal),
+  { ssr: false }
+);
 
 interface DashboardClientProps {
   initialWebsites: any[];

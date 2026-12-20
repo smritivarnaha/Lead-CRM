@@ -45,6 +45,9 @@ const STATUS_CONFIG: Record<string, { label: string; bg: string; text: string; d
   LOST:      { label: "Junk / Lost",      bg: "bg-red-50",    text: "text-red-700",    dot: "bg-red-500" },
 };
 
+// In-memory client cache so reopening an inspected lead displays notes in 0ms while refreshing silently
+const notesMemoryCache = new Map<string, any[]>();
+
 function formatWhatsAppUrl(phone: string | null | undefined, name?: string, siteName?: string) {
   if (!phone) return null;
   let digits = phone.replace(/\D/g, "");
@@ -114,7 +117,9 @@ export function LeadDetailsModal({
   onDelete?: (leadId: string) => void;
 }) {
   const router = useRouter();
-  const [notes, setNotes] = useState<any[]>([]);
+  const [notes, setNotes] = useState<any[]>(() =>
+    lead?.id ? notesMemoryCache.get(lead.id) || [] : []
+  );
   const [noteText, setNoteText] = useState("");
   const [isSavingNote, setIsSavingNote] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -125,16 +130,24 @@ export function LeadDetailsModal({
 
   useEffect(() => {
     if (!lead?.id) return;
+    const targetId = lead.id;
     setCurrentStatus(lead.status || "NEW");
     setFollowUpDate(lead.followUpAt || null);
     setEmailAlertSent(Boolean(lead.emailSent));
-    setNotes([]);
-    fetch(`/api/notes?leadId=${lead.id}`)
+    setNotes(notesMemoryCache.get(targetId) || []);
+    let cancelled = false;
+    fetch(`/api/notes?leadId=${targetId}`)
       .then((r) => r.json())
       .then((d) => {
-        if (d.notes) setNotes(d.notes);
+        if (!cancelled && d.notes) {
+          notesMemoryCache.set(targetId, d.notes);
+          setNotes(d.notes);
+        }
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [lead?.id, lead?.status, lead?.followUpAt]);
 
   if (!lead) return null;
@@ -206,8 +219,7 @@ export function LeadDetailsModal({
     if (onStatusChange) onStatusChange(lead.id, "FOLLOW_UP");
     toast.success(`Follow-up scheduled for ${format(nextTime, "MMM d, h:mm a")}`);
     try {
-      await updateLeadFollowup(lead.id, nextTime);
-      await updateLeadStatus(lead.id, "FOLLOW_UP");
+      await updateLeadFollowup(lead.id, nextTime, "FOLLOW_UP");
     } catch {
       toast.error("Failed to schedule follow-up");
     }
@@ -224,7 +236,11 @@ export function LeadDetailsModal({
       });
       const data = await res.json();
       if (data.success && data.note) {
-        setNotes((prev) => [data.note, ...prev]);
+        setNotes((prev) => {
+          const next = [data.note, ...prev];
+          notesMemoryCache.set(lead.id, next);
+          return next;
+        });
         setNoteText("");
         toast.success("Note saved");
       } else {

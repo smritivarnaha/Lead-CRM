@@ -40,6 +40,38 @@ const LEAD_SELECT_FIELDS = {
   website: { select: { id: true, name: true, domain: true, adminPhone: true } },
 };
 
+const CAPTCHA_TOKEN_KEYS = [
+  "g-recaptcha-response",
+  "g_recaptcha_response",
+  "cf-turnstile-response",
+  "cf_turnstile_response",
+  "h-captcha-response",
+  "h_captcha_response",
+  "captchaToken",
+  "recaptchaToken",
+  "turnstileToken",
+];
+
+function stripCaptchaTokensFromRawFields(rawFields: string | null): string | null {
+  if (!rawFields || !rawFields.includes("captcha") && !rawFields.includes("turnstile")) {
+    return rawFields;
+  }
+  try {
+    const parsed = JSON.parse(rawFields);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return rawFields;
+    let changed = false;
+    for (const k of CAPTCHA_TOKEN_KEYS) {
+      if (k in parsed) {
+        delete parsed[k];
+        changed = true;
+      }
+    }
+    return changed ? JSON.stringify(parsed) : rawFields;
+  } catch {
+    return rawFields;
+  }
+}
+
 const getCachedLeads = unstable_cache(
   async (websiteId: string | null) => {
     const leads = await prisma.lead.findMany({
@@ -48,10 +80,58 @@ const getCachedLeads = unstable_cache(
       take: 300,
       select: LEAD_SELECT_FIELDS,
     });
+    const enriched = leads.map((lead) => ({
+      ...lead,
+      rawFields: stripCaptchaTokensFromRawFields(lead.rawFields),
+      _isSpam: isExistingLeadSpam(lead),
+    }));
+    return JSON.parse(JSON.stringify(enriched));
+  },
+  ["leads_list_cache_v2"],
+  { revalidate: 15, tags: ["leads_cache"] }
+);
+
+const getCachedAnalyticsLeads = unstable_cache(
+  async (websiteId: string | null) => {
+    const leads = await prisma.lead.findMany({
+      where: websiteId ? { websiteId } : {},
+      orderBy: { createdAt: "desc" },
+      take: 500,
+      select: {
+        id: true,
+        websiteId: true,
+        status: true,
+        temperature: true,
+        source: true,
+        pageUrl: true,
+        createdAt: true,
+      },
+    });
     return JSON.parse(JSON.stringify(leads));
   },
-  ["leads_list_cache"],
-  { revalidate: 15, tags: ["leads_cache"] }
+  ["analytics_leads_cache"],
+  { revalidate: 20, tags: ["leads_cache"] }
+);
+
+const getCachedEmailLeads = unstable_cache(
+  async (websiteId: string | null) => {
+    const leads = await prisma.lead.findMany({
+      where: websiteId ? { websiteId } : {},
+      orderBy: { createdAt: "desc" },
+      take: 300,
+      select: {
+        id: true,
+        websiteId: true,
+        fullName: true,
+        email: true,
+        status: true,
+        createdAt: true,
+      },
+    });
+    return JSON.parse(JSON.stringify(leads));
+  },
+  ["email_leads_cache"],
+  { revalidate: 20, tags: ["leads_cache"] }
 );
 
 function invalidateLeadCaches() {
@@ -106,6 +186,40 @@ export const getLeads = cache(async () => {
     if (error?.digest === "DYNAMIC_SERVER_USAGE") throw error;
     console.error("Error fetching leads:", error);
     return { success: false, error: "Failed to fetch leads" };
+  }
+});
+
+export const getAnalyticsLeads = cache(async () => {
+  try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized" };
+
+    const isClient = user.role === "CLIENT" && !!user.websiteId;
+    const filterWebsiteId = isClient ? (user.websiteId as string) : null;
+
+    const leads = await getCachedAnalyticsLeads(filterWebsiteId);
+    return { success: true, leads };
+  } catch (error: any) {
+    if (error?.digest === "DYNAMIC_SERVER_USAGE") throw error;
+    console.error("Error fetching analytics leads:", error);
+    return { success: false, error: "Failed to fetch analytics leads" };
+  }
+});
+
+export const getEmailLeads = cache(async () => {
+  try {
+    const user = await getAuthenticatedUser();
+    if (!user) return { success: false, error: "Unauthorized" };
+
+    const isClient = user.role === "CLIENT" && !!user.websiteId;
+    const filterWebsiteId = isClient ? (user.websiteId as string) : null;
+
+    const leads = await getCachedEmailLeads(filterWebsiteId);
+    return { success: true, leads };
+  } catch (error: any) {
+    if (error?.digest === "DYNAMIC_SERVER_USAGE") throw error;
+    console.error("Error fetching email leads:", error);
+    return { success: false, error: "Failed to fetch email leads" };
   }
 });
 
@@ -288,6 +402,7 @@ export async function logCallAction(
         ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
       },
       data: dataToUpdate,
+      select: LEAD_SELECT_FIELDS,
     });
 
     invalidateLeadCaches();
@@ -298,17 +413,26 @@ export async function logCallAction(
   }
 }
 
-export async function updateLeadFollowup(leadId: string, followUpAt: Date | null) {
+export async function updateLeadFollowup(
+  leadId: string,
+  followUpAt: Date | null,
+  status?: string
+) {
   try {
     const user = await getAuthenticatedUser();
     if (!user) return { success: false, error: "Unauthorized" };
+
+    const data: Record<string, any> = { followUpAt };
+    if (status !== undefined) {
+      data.status = status;
+    }
 
     const updatedLead = await prisma.lead.update({
       where: {
         id: leadId,
         ...(user.role === "CLIENT" && user.websiteId ? { websiteId: user.websiteId } : {}),
       },
-      data: { followUpAt },
+      data,
     });
 
     invalidateLeadCaches();

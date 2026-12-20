@@ -1,7 +1,30 @@
 import { getAuthenticatedUser } from "@/lib/auth";
 import prisma from "@/lib/prisma";
+import { unstable_cache } from "next/cache";
 import { redirect } from "next/navigation";
 import { Shield, Mail, Globe } from "lucide-react";
+
+const getCachedTeamUsers = unstable_cache(
+  async () => {
+    const users = await prisma.user.findMany({
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        role: true,
+        createdAt: true,
+        website: {
+          select: { name: true },
+        },
+      },
+    });
+    return JSON.parse(JSON.stringify(users));
+  },
+  ["team_users_list_cache"],
+  { revalidate: 60, tags: ["auth_user", "websites_stats"] }
+);
 
 export default async function TeamPage() {
   const currentUser = await getAuthenticatedUser();
@@ -9,13 +32,7 @@ export default async function TeamPage() {
     redirect("/");
   }
 
-  const users = await prisma.user.findMany({
-    orderBy: { createdAt: "desc" },
-    include: {
-      workspace: true,
-      website: true,
-    },
-  });
+  const users = await getCachedTeamUsers();
 
   return (
     <div className="flex flex-col h-full gap-6 p-4 md:p-8">
@@ -36,7 +53,7 @@ export default async function TeamPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {users.map((user) => (
+              {users.map((user: any) => (
                 <tr key={user.id} className="hover:bg-slate-50 transition-colors">
                   <td className="px-6 py-4">
                     <div className="flex items-center gap-3">
@@ -55,11 +72,15 @@ export default async function TeamPage() {
                     </div>
                   </td>
                   <td className="px-6 py-4">
-                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                      user.role === "SUPER_ADMIN" ? "bg-purple-100 text-purple-800" :
-                      user.role === "CLIENT_ADMIN" ? "bg-blue-100 text-blue-800" :
-                      "bg-slate-100 text-slate-800"
-                    }`}>
+                    <span
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                        user.role === "SUPER_ADMIN"
+                          ? "bg-purple-100 text-purple-800"
+                          : user.role === "CLIENT_ADMIN"
+                          ? "bg-blue-100 text-blue-800"
+                          : "bg-slate-100 text-slate-800"
+                      }`}
+                    >
                       {user.role === "SUPER_ADMIN" && <Shield className="w-3 h-3 mr-1" />}
                       {user.role}
                     </span>
@@ -73,7 +94,9 @@ export default async function TeamPage() {
                     ) : user.role === "SUPER_ADMIN" ? (
                       <span className="text-xs text-slate-400">All Access</span>
                     ) : (
-                      <span className="text-xs text-amber-600 font-medium bg-amber-50 px-2 py-1 rounded">Unassigned</span>
+                      <span className="text-xs text-amber-600 font-medium bg-amber-50 px-2 py-1 rounded">
+                        Unassigned
+                      </span>
                     )}
                   </td>
                   <td className="px-6 py-4 text-slate-500 text-xs">

@@ -7,8 +7,13 @@ import { formatDistanceToNow } from "date-fns";
 import { toast } from "sonner";
 import { useActiveProfile } from "@/components/providers/ActiveProfileProvider";
 import { bulkDeleteLeads } from "@/actions/leads";
+import dynamic from "next/dynamic";
 import { buildLeadWhatsAppShareUrl } from "@/lib/leadShare";
-import { LeadDetailsModal } from "./LeadDetailsModal";
+
+const LeadDetailsModal = dynamic(
+  () => import("./LeadDetailsModal").then((m) => m.LeadDetailsModal),
+  { ssr: false }
+);
 
 function formatWhatsAppUrl(phone: string, name?: string) {
   const digits = phone.replace(/\D/g, "");

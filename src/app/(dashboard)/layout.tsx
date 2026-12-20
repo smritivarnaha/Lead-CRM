@@ -39,7 +39,11 @@ export default async function DashboardLayout({
   const initialWebsites = websitesRes.success && websitesRes.websites ? websitesRes.websites : [];
 
   return (
-    <AppLayout initialWebsites={initialWebsites}>
+    <AppLayout
+      initialWebsites={initialWebsites}
+      initialRole={user?.role}
+      initialWebsiteId={user?.websiteId}
+    >
       {children}
       <PushPermissionBanner />
     </AppLayout>

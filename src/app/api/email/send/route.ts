@@ -1,5 +1,16 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { revalidateTag, updateTag } from "next/cache";
+
+function invalidateCampaignsCache() {
+  try {
+    updateTag("email_campaigns");
+  } catch {
+    try {
+      (revalidateTag as any)("email_campaigns", { expire: 0 });
+    } catch {}
+  }
+}
 
 const WORKSPACE_ID = "mock_workspace_id";
 
@@ -158,6 +169,8 @@ export async function POST(req: Request) {
         }
       });
 
+      invalidateCampaignsCache();
+
       return NextResponse.json({ 
         success: true, 
         message: `Successfully queued ${leadsWithEmail.length} emails.`,
@@ -185,6 +198,8 @@ export async function POST(req: Request) {
           }
         }
       });
+
+      invalidateCampaignsCache();
 
       return NextResponse.json({ 
         success: true, 

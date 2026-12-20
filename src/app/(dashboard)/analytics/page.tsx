@@ -1,12 +1,12 @@
 import { AnalyticsView } from "@/components/analytics/AnalyticsView";
-import { getLeads } from "@/actions/leads";
+import { getAnalyticsLeads } from "@/actions/leads";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
 export default async function AnalyticsPage() {
   const [user, res] = await Promise.all([
     getAuthenticatedUser(),
-    getLeads(),
+    getAnalyticsLeads(),
   ]);
 
   if (!user) {

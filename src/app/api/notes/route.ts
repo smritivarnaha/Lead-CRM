@@ -16,7 +16,10 @@ export async function GET(request: Request) {
     if (!leadId) return NextResponse.json({ error: "leadId required" }, { status: 400 });
 
     const notes = await prisma.note.findMany({
-      where: { leadId },
+      where:
+        user.role === "CLIENT" && user.websiteId
+          ? { leadId, lead: { websiteId: user.websiteId } }
+          : { leadId },
       orderBy: { createdAt: "desc" },
     });
 

@@ -1,11 +1,21 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import dynamic from "next/dynamic";
 import { Phone, Mail, CheckCircle2, ArrowRight, XCircle, Send, FileText, Clock, Users } from "lucide-react";
 import { formatDistanceToNow, format } from "date-fns";
-import { EmailComposer } from "./EmailComposer";
-import { EmailTemplatesTab } from "./EmailTemplatesTab";
-import { EmailAutomationsTab } from "./EmailAutomationsTab";
+
+const EmailComposer = dynamic(() => import("./EmailComposer").then((m) => m.EmailComposer), {
+  ssr: false,
+});
+const EmailTemplatesTab = dynamic(
+  () => import("./EmailTemplatesTab").then((m) => m.EmailTemplatesTab),
+  { ssr: false }
+);
+const EmailAutomationsTab = dynamic(
+  () => import("./EmailAutomationsTab").then((m) => m.EmailAutomationsTab),
+  { ssr: false }
+);
 
 const STAGE_STYLE: Record<string, { label: string; ring: string; fill: string; text?: string }> = {
   NEW:         { label: "New Lead",        ring: "border-blue-500",    fill: "bg-transparent", text: "text-blue-500" },
@@ -17,21 +27,31 @@ const STAGE_STYLE: Record<string, { label: string; ring: string; fill: string; t
   LOST:        { label: "Junk / Lost",     ring: "border-red-500",     fill: "bg-red-500",     text: "text-red-500" },
 };
 
-export function EmailCampaignsView({ initialLeads }: { initialLeads: any[] }) {
-  const [leads, setLeads] = useState(initialLeads);
+export function EmailCampaignsView({
+  initialLeads,
+  initialCampaigns = [],
+}: {
+  initialLeads: any[];
+  initialCampaigns?: any[];
+}) {
+  const [leads] = useState(initialLeads);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>([]);
   const [isComposerOpen, setIsComposerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"leads" | "sent" | "drafts" | "templates" | "automations">("leads");
-  const [campaigns, setCampaigns] = useState<any[]>([]);
+  const [campaigns, setCampaigns] = useState<any[]>(initialCampaigns);
 
-  useEffect(() => {
+  const refreshCampaigns = () => {
     fetch("/api/email/campaigns")
-      .then(res => res.json())
-      .then(data => {
-        if(data.success) setCampaigns(data.campaigns);
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) setCampaigns(data.campaigns);
       })
       .catch(console.error);
-  }, [isComposerOpen]);
+  };
+
+  useEffect(() => {
+    setCampaigns(initialCampaigns);
+  }, [initialCampaigns]);
 
   // Filter out converted or lost leads for email campaigns
   const activeLeads = leads.filter(l => l.status !== "LOST");
@@ -136,14 +156,32 @@ export function EmailCampaignsView({ initialLeads }: { initialLeads: any[] }) {
                   {type === "sent" && (
                     <td className={`px-4 py-1 border-r ${borderClass}`}>
                       <div className="font-semibold text-slate-700 text-[12px]">
-                        {campaign._count?.recipients ? Math.round(((campaign.recipients?.filter((r: any) => r.openedAt).length || 0) / campaign._count.recipients) * 100) : 0}%
+                        {campaign._count?.recipients
+                          ? Math.round(
+                              (((campaign.openedCount ??
+                                campaign.recipients?.filter((r: any) => r.openedAt).length) ||
+                                0) /
+                                campaign._count.recipients) *
+                                100
+                            )
+                          : 0}
+                        %
                       </div>
                     </td>
                   )}
                   {type === "sent" && (
                     <td className={`px-4 py-1 border-r ${borderClass}`}>
                       <div className="font-semibold text-slate-700 text-[12px]">
-                        {campaign._count?.recipients ? Math.round(((campaign.recipients?.filter((r: any) => r.clickedAt).length || 0) / campaign._count.recipients) * 100) : 0}%
+                        {campaign._count?.recipients
+                          ? Math.round(
+                              (((campaign.clickedCount ??
+                                campaign.recipients?.filter((r: any) => r.clickedAt).length) ||
+                                0) /
+                                campaign._count.recipients) *
+                                100
+                            )
+                          : 0}
+                        %
                       </div>
                     </td>
                   )}
@@ -302,20 +340,24 @@ export function EmailCampaignsView({ initialLeads }: { initialLeads: any[] }) {
         </div>
       )}
 
-      {/* Composer Modal */}
-      <EmailComposer 
-        isOpen={isComposerOpen} 
-        onClose={() => setIsComposerOpen(false)} 
-        selectedLeadIds={selectedLeadIds}
-        onSent={() => {
-           setSelectedLeadIds([]);
-           setActiveTab("sent");
-        }}
-        onDraftSaved={() => {
-           setSelectedLeadIds([]);
-           setActiveTab("drafts");
-        }}
-      />
+      {/* Composer Modal (Lazy-loaded only when opened) */}
+      {isComposerOpen && (
+        <EmailComposer
+          isOpen={isComposerOpen}
+          onClose={() => setIsComposerOpen(false)}
+          selectedLeadIds={selectedLeadIds}
+          onSent={() => {
+            setSelectedLeadIds([]);
+            setActiveTab("sent");
+            refreshCampaigns();
+          }}
+          onDraftSaved={() => {
+            setSelectedLeadIds([]);
+            setActiveTab("drafts");
+            refreshCampaigns();
+          }}
+        />
+      )}
     </div>
   );
 }
